@@ -131,8 +131,8 @@ r.post(["/intake/:key", "/intake/:key/:token"], h(async (req, res) => {
       c.type === "google_ads"
         ? "Invalid key — paste the connector's key into the Google Ads lead form webhook"
         : c.type === "whatsapp"
-          ? "Missing or invalid API key — use the Callback URL with ?key=… (or send x-api-key) from the connector's Setup tab"
-          : "Missing or invalid API key — send the x-api-key header (or ?key=…) shown on the connector's Setup tab"
+          ? "Missing or invalid API key — use the Callback URL with ?key=<the full key>, or send it as x-api-key. The Setup tab shows the key only partly, as Abcd…wxyz; that is not the key. Use Rotate secret there to issue one you can copy."
+          : "Missing or invalid API key — send the full key as the x-api-key header (or ?key=…). The Setup tab shows the key only partly, as Abcd…wxyz; that is not the key. Use Rotate secret there to issue one you can copy."
     );
   const formPost = isBrowserForm || c.type === "website_form";
   if (formPost && (body._hp || body.website_url_hp)) return res.json({ ok: true }); // bot honeypot: pretend success
