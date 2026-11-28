@@ -58,6 +58,30 @@ function CopyRow({ label, value }: { label: string; value?: string }) {
   );
 }
 
+/**
+ * A value that is only ever shown redacted — and therefore never with a copy button.
+ *
+ * This exists because there was one. The API key is masked to its first and last four characters, so you
+ * can tell which key a connector holds, and a copy button sat next to it copying exactly that: `Adx7…PNip`,
+ * ellipsis and all. It looks like a key and it pastes like a key, and the endpoint rejects it — so the key
+ * appears to be wrong when the only thing wrong is what the button handed over.
+ *
+ * A control that silently gives you something unusable is worse than no control at all.
+ */
+function MaskedRow({ label, value, hint }: { label: string; value?: string; hint: string }) {
+  if (!value) return null;
+  return (
+    <div>
+      <p className="label">{label}</p>
+      <div className="flex items-center gap-2 rounded-xl border border-ink-400/20 bg-ink-400/[0.04] px-3">
+        <code className="mono flex-1 overflow-x-auto whitespace-nowrap py-2.5 text-ink-500">{value}</code>
+        <EyeOff className="h-4 w-4 shrink-0 text-ink-400" aria-hidden />
+      </div>
+      <p className="mt-1 text-xs text-ink-500">{hint}</p>
+    </div>
+  );
+}
+
 const HELP: Record<string, string> = {
   website_form: "REST API / webhook: POST each submission (JSON or form fields) to the endpoint with the x-api-key header or ?key=. name, phone, email, message and utm_* map automatically; keep the hidden _hp field as a bot trap.",
   rest_api: "POST JSON with header x-api-key. Send an Idempotency-Key header to make retries safe. Create one connector per system so attribution stays clean.",
@@ -323,6 +347,7 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
   const [lastRun, setLastRun] = useState<any>(null);
   const [cfg, setCfg] = useState<any>(null);
   const [newSecret, setNewSecret] = useState("");
+  const [rotating, setRotating] = useState(false);
 
   const [secret, setSecret] = useState<string | undefined>();
   const [map, setMap] = useState<Record<string, string>>({});
@@ -341,6 +366,7 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
     setLastRun(c.lastRun ? { ...c.lastRun, at: c.lastRunAt } : null);
     setCfg(HAS_SETTINGS.includes(c.type) || HAS_FORM.includes(c.type) ? { ...(blankCfg(c.type) || {}), ...(c.config || {}) } : null);
     setNewSecret("");
+    setRotating(false); // a half-pressed rotate must not carry over to another connector
     setPlatformKey("");
     setPushUrl(c.pushUrl);
   }, [c]);
@@ -467,7 +493,11 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
                 <CopyRow label="Your Lead URL — shown once, copy it now" value={pushUrl} />
               </div>
             ) : (
-              <CopyRow label="Lead URL (use “New Lead URL” below to issue a fresh one)" value={c.pushUrlMasked} />
+              <MaskedRow
+                label="Lead URL"
+                value={c.pushUrlMasked}
+                hint="Hidden for safety — the “…” stands in for the rest of the address, so this is not a working URL. Use “New Lead URL” below to issue a fresh one you can copy."
+              />
             )
           ) : (
             <CopyRow label="Endpoint URL" value={c.endpoint} />
@@ -478,7 +508,11 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
               <CopyRow label="Secret / API key — shown once, copy it now" value={secret} />
             </div>
           ) : (
-            <CopyRow label="Secret / API key" value={c.secretMasked} />
+            <MaskedRow
+              label="Secret / API key"
+              value={c.secretMasked}
+              hint="Hidden for safety — these are only the first and last four characters, not the key. The full key is shown once, when it is created. If you no longer have it, use Rotate secret below to issue a new one."
+            />
           )}
           <CopyRow label="Meta verify token" value={c.verifyToken} />
           {["website_form", "whatsapp"].includes(c.type) && c.authMode !== "key" && (
@@ -532,16 +566,28 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
               </Btn>
             )}
             {perm.update && !["meta_leads", "google_ads"].includes(c.type) && (
+              /*
+               * Asks first, because this cannot be undone and the old key stops working the moment it runs.
+               * It used to rotate on a single click and say so only afterwards — which was survivable while
+               * nobody was sent here, and is not now that this is the documented way to get a usable key.
+               */
               <Btn
                 variant="secondary"
                 onClick={async () => {
+                  if (!rotating) return setRotating(true);
                   const r = await api(`/co/integrations/${c._id}/rotate`, { method: "POST" });
                   setSecret(r.secret);
                   setPushUrl(r.pushUrl);
+                  setRotating(false);
                   toast("ok", PUSH_PLATFORMS.includes(c.type) ? "New Lead URL generated — send it to the platform; the old one stops working" : "New secret generated — update the sending system");
                 }}
               >
-                <KeyRound className="h-4 w-4" /> {PUSH_PLATFORMS.includes(c.type) ? "New Lead URL" : "Rotate secret"}
+                <KeyRound className="h-4 w-4" />
+                {rotating
+                  ? "Tap again — the old one stops working"
+                  : PUSH_PLATFORMS.includes(c.type)
+                    ? "New Lead URL"
+                    : "Rotate secret"}
               </Btn>
             )}
             {perm.delete && (
