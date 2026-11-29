@@ -14,7 +14,7 @@ export interface CronJobDef {
   route: string;
   label: string;
   description: string;
-  group: "Leads" | "Billing" | "Integration" | "Platform";
+  group: "Leads" | "Billing" | "Integration" | "Platform" | "Campaign";
   /** every N minutes / hours, or daily at HH:MM IST */
   unit: CronUnit;
   every?: number;
@@ -30,6 +30,7 @@ export const CRON_JOBS: CronJobDef[] = [
   { key: "prospect", route: "prospect", label: "Public web prospecting", description: "Reads each prospecting connector's queue in time-boxed slices.", group: "Leads", unit: "minutes", every: 15, perCompany: false },
   { key: "insights", route: "insights", label: "AI insights digests", description: "Queues the scheduled WhatsApp insight digests.", group: "Leads", unit: "hours", every: 1, perCompany: false },
   { key: "pull", route: "pull", label: "Channel pull — daily", description: "MCP server connectors, once a day.", group: "Integration", unit: "daily", at: "02:00", perCompany: false },
+  { key: "campaigns", route: "campaigns", label: "Campaign sending", description: "Picks up campaigns whose time has come and sends them, a slice at a time.", group: "Campaign", unit: "minutes", every: 5, perCompany: true },
   { key: "billing", route: "billing", label: "Billing day close", description: "Subscription cycles, Unpaid → Over Due → Expired, recurring client dues and reminders.", group: "Billing", unit: "daily", at: "02:00", perCompany: true },
   { key: "followups", route: "followups", label: "Follow-up digest", description: "The morning WhatsApp digest of new leads and follow-ups due today.", group: "Leads", unit: "daily", at: "08:00", perCompany: true },
   { key: "housekeeping", route: "housekeeping", label: "Nightly housekeeping", description: "Deletes log records older than the periods set on the Retention Policy tab.", group: "Platform", unit: "daily", at: "01:00", perCompany: true },
@@ -178,5 +179,6 @@ export const S3_AREAS = {
   brain: "brain",
   dpdp: "dpdp",
   chat: "chat", // one folder per conversation, under the company
+  campaign: "campaign", // one folder per campaign, for whatever it sends
 } as const;
 export const s3Area = (code: string, area: keyof typeof S3_AREAS, ...rest: string[]) => [code.toUpperCase(), S3_AREAS[area], ...rest].filter(Boolean).join("/");
