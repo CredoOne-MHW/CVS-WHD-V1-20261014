@@ -157,10 +157,21 @@ function sarvamRequest(campaign: any, rec: any) {
     },
     user_config: { user_phone_number: `+91${rec.phone}` },
   };
-  if (a.initialBotMessage || a.initialStateName)
+  /**
+   * `initial_language_name` is the third override Sarvam's schema accepts, beside the opening line and
+   * the entry state, and this platform was not sending it: the Language box existed only on the generic
+   * provider. An agent that opens in the wrong language is the same class of problem as one that opens
+   * with the wrong sentence.
+   *
+   * **The voice itself cannot be set from here.** There is no voice field anywhere in this request — the
+   * voice belongs to the app version in Sarvam, so a male voice on an agent called Visakha is a property
+   * of the app version being called, not of anything this platform sends.
+   */
+  if (a.initialBotMessage || a.initialStateName || a.initialLanguage)
     body.app_config.app_overrides = {
       ...(a.initialBotMessage ? { initial_bot_message: String(a.initialBotMessage).replace(/\{\{\s*name\s*\}\}/gi, rec.name || "") } : {}),
       ...(a.initialStateName ? { initial_state_name: a.initialStateName } : {}),
+      ...(a.initialLanguage ? { initial_language_name: a.initialLanguage } : {}),
     };
   if (a.webhookUrl) body.webhook_config = { url: a.webhookUrl, metadata: { lead_id: String(rec._id), campaign_id: String(campaign._id) } };
   return { url, body };

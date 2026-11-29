@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Megaphone, Phone, Plus, Trash2, Upload, Paperclip, Send, CalendarClock, Pause, Play, FlaskConical, X } from "lucide-react";
 import { api, fmtDate } from "@/lib/api";
 import { PageHeader, Btn, Field, Badge, Spinner, Empty, Modal, Confirm, useToast } from "@/components/ui";
+import { SARVAM_LANGUAGES } from "@shared/sarvam";
 import { usePerm } from "@/components/Shell";
 import { Tabs } from "@/components/Logs";
 
@@ -422,6 +423,20 @@ function AgentPicker({ c, a, off, set }: any) {
   const chosen = (items || []).find((d) => d.appId === a.appId);
   const versions = chosen ? byName.get(chosen.name) || [] : [];
 
+  /**
+   * **What the dropdown shows must be what the call sends.**
+   *
+   * A `<select>` whose `value` matches none of its options does not show "nothing" — it shows the first
+   * option. So a campaign saved with version 8, opened against a workspace whose list only has v11,
+   * displayed **v11** while the request still carried **8**. That is precisely what happened: a screen
+   * reading "Visakha inbound line, v11" above an App version box reading 8, and the call going to the
+   * version nobody had chosen. The saved value is therefore always present as an option, marked as not
+   * being in the list, and an empty one exists so "nothing chosen" can be shown as nothing.
+   */
+  const savedVersion = a.appVersion === undefined || a.appVersion === null || a.appVersion === "" ? "" : String(a.appVersion);
+  const listed = versions.some((d) => String(d.appVersion) === savedVersion);
+  const inboundOnly = chosen?.direction === "inbound";
+
   return (
     <Field
       label="Select agent"
@@ -449,18 +464,21 @@ function AgentPicker({ c, a, off, set }: any) {
             }}
           >
             <option value="">Select an agent…</option>
-            {[...byName.keys()].map((n) => (
+            {[...byName.entries()].map(([n, ds]) => (
               <option key={n} value={n}>
                 {n}
+                {ds.every((d: any) => d.direction === "inbound") ? " — inbound only" : ""}
               </option>
             ))}
+            {a.appId && !chosen && <option value="">(current app id is not in this workspace)</option>}
           </select>
           <select
             className="input w-auto"
-            value={String(a.appVersion ?? "")}
+            value={savedVersion}
             disabled={off || !chosen}
-            onChange={(e) => set({ appVersion: Number(e.target.value) })}
+            onChange={(e) => set({ appVersion: e.target.value === "" ? undefined : Number(e.target.value) })}
           >
+            <option value="">No version</option>
             {versions
               .slice()
               .sort((x, y) => y.appVersion - x.appVersion)
@@ -468,8 +486,10 @@ function AgentPicker({ c, a, off, set }: any) {
                 <option key={d.deploymentId} value={d.appVersion}>
                   v{d.appVersion}
                   {d.status && d.status !== "active" ? ` · ${d.status}` : ""}
+                  {d.direction === "inbound" ? " · inbound" : ""}
                 </option>
               ))}
+            {savedVersion && !listed && <option value={savedVersion}>v{savedVersion} — not deployed in this workspace</option>}
           </select>
           <button type="button" className="btn-ghost" disabled={off || busy} onClick={load}>
             Refresh
@@ -482,6 +502,24 @@ function AgentPicker({ c, a, off, set }: any) {
         </div>
       )}
       {!!err && <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-snug text-red-700">{err}</p>}
+
+      {/**
+       * Two warnings for the two ways a correct-looking screen places a wrong call. Both are shown rather
+       * than enforced: Sarvam does not document that an inbound deployment refuses an outbound call, and
+       * a version absent from the list may simply be one this key cannot see. Refusing either would be a
+       * guess; saying so is not.
+       */}
+      {!!items?.length && inboundOnly && (
+        <p className="mt-2 text-xs leading-snug text-amber-700">
+          <b>This deployment is inbound only.</b> An inbound agent runs its own script — it answers and asks its questions rather than delivering your
+          opening line. For an outbound campaign, choose a deployment whose direction is outbound or inbound_outbound.
+        </p>
+      )}
+      {!!items?.length && !!savedVersion && !!chosen && !listed && (
+        <p className="mt-2 text-xs leading-snug text-amber-700">
+          <b>Version {savedVersion} is not deployed in this workspace</b>, so the call goes to a version you cannot see here. Pick one from the list.
+        </p>
+      )}
     </Field>
   );
 }
@@ -604,9 +642,28 @@ function PhoneFields({ c, setC, live, perm }: any) {
           <Field label="Opening line" hint="What the agent says first. {{name}} becomes the recipient's name.">
             <input className="input" value={a.initialBotMessage || ""} disabled={off} onChange={(e) => set({ initialBotMessage: e.target.value })} placeholder="Hello {{name}}, this is Visakha calling from Credovation." />
           </Field>
-          <Field label="Entry state" hint="Leave empty to start where the app normally starts">
+          <Field
+            label="Entry state"
+            hint="Leave empty to start where the app normally starts. An agent that ignores your opening line and runs its own questions is usually starting at its own entry state — name the state the call should begin in."
+          >
             <input className="input mono" value={a.initialStateName || ""} disabled={off} onChange={(e) => set({ initialStateName: e.target.value })} />
           </Field>
+
+          <Field label="Opening language" hint="Sent as initial_language_name. Leave empty to use whatever the app is configured for.">
+            <select className="input w-auto" value={a.initialLanguage || ""} disabled={off} onChange={(e) => set({ initialLanguage: e.target.value })}>
+              <option value="">Use the app&apos;s own setting</option>
+              {SARVAM_LANGUAGES.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <div className="rounded-xl bg-hive-50/70 p-3 text-xs leading-snug text-ink-700">
+            <b>The voice is not set from here.</b> Sarvam&apos;s outbound request has no voice field — the voice belongs to the app version you are
+            calling. If the wrong voice answers, change it on the agent in the Sarvam console and deploy a new version, then pick that version above.
+          </div>
 
           <AgentVariables a={a} off={off} set={set} />
 
