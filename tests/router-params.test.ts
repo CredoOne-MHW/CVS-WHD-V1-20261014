@@ -94,7 +94,63 @@ for (const { where, what } of mountedWithParam) {
 
 }
 
+/* 3 — the route files have to be loadable one at a time */
+
+/**
+ * **Why this check lives in this file and not beside the fix it came from.**
+ *
+ * v1.20.0 let the Campaign routes build a webhook address with `companyBaseUrl`, which was exported from
+ * `co/index.ts` — and `co/index.ts` imports `campaigns.ts` back. Express boots the tree in an order that
+ * hides it. Anything that loads one file alone gets `Router.use() requires a middleware function` from the
+ * half-built module, which names neither file nor the word "cycle".
+ *
+ * v1.20.1 fixed that by moving the helper to `server/lib/baseurl.ts`, and I first wrote this check at the
+ * end of `campaigns.test.ts` — the file that imports a route module. Putting the cycle back proved the
+ * check was decoration: the import crashes the process before any assertion runs. A guard has to live
+ * somewhere the fault does not take down first. This file imports no route module, reads them as text, and
+ * runs before `test:campaigns` in `npm test`, so a reintroduced cycle is reported by name and by path.
+ *
+ * The rule: route files share helpers through `server/lib`, never by importing each other's exports.
+ */
+function noCycles() {
+  const dir = "server/routes/co";
+  const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
+  const edges = new Map<string, string[]>();
+  for (const f of files) {
+    const src = readFileSync(join(dir, f), "utf8");
+    const to: string[] = [];
+    for (const m of src.matchAll(/^\s*import\s[\s\S]*?from\s+"\.\/([\w.-]+)"/gm)) {
+      const dep = `${m[1].replace(/\.ts$/, "")}.ts`;
+      if (files.includes(dep)) to.push(dep);
+    }
+    edges.set(f, to);
+  }
+
+  /** Depth-first, returning the loop it walked into rather than only that there is one. */
+  const state = new Map<string, number>();
+  const path: string[] = [];
+  const walk = (f: string): string[] | null => {
+    if (state.get(f) === 1) return [...path.slice(path.indexOf(f)), f];
+    if (state.get(f) === 2) return null;
+    state.set(f, 1);
+    path.push(f);
+    for (const d of edges.get(f) || []) {
+      const c = walk(d);
+      if (c) return c;
+    }
+    path.pop();
+    state.set(f, 2);
+    return null;
+  };
+
+  let cycle: string[] | null = null;
+  for (const f of files) cycle = cycle || walk(f);
+  check(`no company route file imports its way back to itself${cycle ? ` — ${cycle.join(" → ")}; shared helpers belong in server/lib` : ""}`, cycle, null);
+  check("there are route files to check", files.length > 1, true);
+}
+
 expressBehaviour()
+  .then(noCycles)
   .then(scanRoutes)
   .then(() => {
     console.log(fails ? `\n${fails} FAILED` : "\nall passed");

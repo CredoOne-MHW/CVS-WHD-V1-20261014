@@ -22,7 +22,7 @@ import { putAt, signedUrl } from "../../lib/s3";
 import { s3Area } from "../../../shared/platform";
 import { parsePasted, parseRecipients, runCampaign, normalisePhone, validPhone } from "../../lib/campaigns";
 import { randomUUID } from "crypto";
-import { companyBaseUrl } from "./index";
+import { companyBaseUrl } from "../../lib/baseurl";
 
 const r = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -335,12 +335,24 @@ async function addRecipients(c: any, people: { name: string; phone: string }[]) 
 /** Everything below reaches a real person, so it needs the separate send tick. */
 const canSend = can("campaigns:send", "update");
 
-function assertReady(c: any) {
-  if (!c.counts?.total) throw badRequest("Add some recipients first");
+/**
+ * Can this campaign reach anybody at all?
+ *
+ * **One function, because there used to be two.** Send checked the provider properly while Test kept its
+ * own shorter copy that only knew about a plain API address — so a Sarvam campaign, which builds its
+ * address from the organisation and workspace and therefore has no `url`, was told to "Add the API
+ * address first" with every field on screen correctly filled in.
+ *
+ * Two places deciding the same thing is how that happens: one of them learns about a new provider and
+ * the other does not. Both callers now ask here.
+ */
+export function assertCanReach(c: any) {
   if (c.kind === "whatsapp") {
     if (!c.webhookId) throw badRequest("Choose the WhatsApp webhook this should go through");
     if (!String(c.text || "").trim() && !(c.attachments || []).length) throw badRequest("Write the message, or attach something to send");
-  } else if (c.api?.provider === "sarvam") {
+    return;
+  }
+  if (c.api?.provider === "sarvam") {
     const miss = [
       !c.api.orgId && "organisation id",
       !c.api.workspaceId && "workspace id",
@@ -350,9 +362,15 @@ function assertReady(c: any) {
       !c.api.keyEnc && "API key",
     ].filter(Boolean);
     if (miss.length) throw badRequest(`Sarvam needs the ${miss.join(", ")} before this can call anybody`);
-  } else if (!String(c.api?.url || "").trim()) {
-    throw badRequest("Add the API address that places the calls");
+    return;
   }
+  if (!String(c.api?.url || "").trim()) throw badRequest("Add the API address that places the calls");
+}
+
+/** Everything above, plus somebody to send it to. Sending needs a list; a test brings its own number. */
+function assertReady(c: any) {
+  if (!c.counts?.total) throw badRequest("Add some recipients first");
+  assertCanReach(c);
 }
 
 r.post("/campaigns/:id/send", canSend, h(async (req, res) => {
@@ -413,8 +431,7 @@ r.post("/campaigns/:id/test", canSend, h(async (req, res) => {
   const c = await mine(req);
   const phone = normalisePhone(req.body?.phone);
   if (!validPhone(phone)) throw badRequest("Give a 10-digit mobile number to test with");
-  if (c.kind === "whatsapp" && !c.webhookId) throw badRequest("Choose the WhatsApp webhook first");
-  if (c.kind === "phone" && !c.api?.url) throw badRequest("Add the API address first");
+  assertCanReach(c);
 
   const test = await CampaignRecipient.findOneAndUpdate(
     { campaignId: c._id, phone, companyId: c.companyId },

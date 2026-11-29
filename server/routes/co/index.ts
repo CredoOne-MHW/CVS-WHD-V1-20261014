@@ -24,6 +24,7 @@ import { enqueue, pump, defineJob, jobView, saveFile, readFile, deleteFile } fro
 import { overview, recommendations, sendInsights } from "../../lib/insights";
 import { splitKeywords } from "../../../shared/text";
 import { assertPublicUrl } from "../../lib/net";
+import { baseUrl, companyBaseUrl } from "../../lib/baseurl";
 import { mcpSession } from "../../lib/mcp";
 import { runPull, PULL_TYPES, wooBase } from "../../lib/pull";
 import { suppress, fromProspecting } from "../../lib/suppress";
@@ -483,34 +484,6 @@ r.get("/jobs/:id/download", h(async (req, res) => {
 /* ───────────── Integrations / Connectors ───────────── */
 /** Platforms that can't sign or send headers get one self-authenticating Lead URL: …/intake/<key>/<token> */
 const TOKEN_URL_TYPES = ["indiamart", "justdial", "sulekha", "shopify"];
-const baseUrl = (req: any) => process.env.APP_BASE_URL || `${req.headers["x-forwarded-proto"] || "https"}://${req.headers.host}`;
-
-/**
- * The address a connector's URLs are handed out on — the company's own, not the platform's.
- *
- * A QR code printed at a camp, or a form URL pasted into a campaign, is seen by the public and lives for
- * months on a poster. It has to read as the company's own address (its custom domain, else its subdomain of
- * the platform's base domain), not as the deployment host the platform happens to run on today. Both
- * addresses reach the same application, so this changes what is shown and copied, never where it goes —
- * and a URL already printed keeps working.
- *
- * Cached for a minute per company: the list endpoint would otherwise re-read the same two fields for every
- * connector on the page, and a slug or custom domain changes about once in the life of a company.
- */
-const urlCache = new Map<string, { at: number; url: string }>();
-export async function companyBaseUrl(req: any): Promise<string> {
-  const id = String(req.auth?.companyId || "");
-  const fallback = baseUrl(req);
-  if (!id) return fallback;
-  const hit = urlCache.get(id);
-  if (hit && Date.now() - hit.at < 60_000) return hit.url;
-  const c = await Company.findById(id).select("slug customDomain").lean<any>().catch(() => null);
-  const urls = c ? tenantUrls(c) : {};
-  const url = (urls as any).customUrl || (urls as any).platformUrl || fallback;
-  urlCache.set(id, { at: Date.now(), url });
-  return url;
-}
-
 const serializeConnector = (c: any, base: string) => ({
   ...c,
   secretEnc: undefined,
