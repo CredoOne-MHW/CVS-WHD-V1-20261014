@@ -369,6 +369,79 @@ function AddWebhook({ onClose, onAdded }: { onClose: () => void; onAdded: (id: s
 
 /* ─────────────────────────────── Phone ─────────────────────────────── */
 
+/** What Sarvam's example request lists — offered as a starting point, never sent on its own. */
+const EXAMPLE_VARIABLES = [
+  { name: "caller_phone", value: "{{phone}}" },
+  { name: "lead_name", value: "{{name}}" },
+  { name: "user_name", value: "{{name}}" },
+  { name: "lead_requirement", value: "{{context}}" },
+  { name: "summary", value: "" },
+  { name: "call_start", value: "" },
+  { name: "call_length", value: "" },
+  { name: "call_transcript", value: "" },
+  { name: "Call_transcript", value: "" },
+  { name: "callback_outcome", value: "" },
+  { name: "apikey", value: "" },
+];
+
+/**
+ * The agent variables this campaign sends.
+ *
+ * **These are not optional extras — a name the app has not declared fails the entire call** with HTTP 422,
+ * which is how v1.20.2 ended: eleven names copied out of Sarvam's example request, of which that app
+ * declared three. Sarvam publishes no way to ask an app what it declares, so this is where they are set,
+ * and the failure message names any the app rejects so they can be removed.
+ */
+function AgentVariables({ a, off, set }: any) {
+  const rows: { name: string; value: string }[] = a.agentVariables || [];
+  const write = (next: any[]) => set({ agentVariables: next });
+  return (
+    <Field
+      label="Agent variables"
+      hint="The names must match what your Sarvam app declares, exactly. {{name}}, {{phone}} and {{context}} are filled in per recipient; leave the value empty for anything the agent fills in during the call."
+    >
+      {!rows.length && (
+        <div className="rounded-xl border border-dashed border-ink-400/30 p-3 text-xs text-ink-500">
+          None set, so the call sends no variables — which Sarvam accepts, though the agent then knows nothing about the person it is calling.
+          {!off && (
+            <button type="button" className="ml-2 font-bold text-hive-700 underline" onClick={() => write(EXAMPLE_VARIABLES.map((v) => ({ ...v })))}>
+              Start from Sarvam&apos;s example list
+            </button>
+          )}
+        </div>
+      )}
+      {rows.map((row, i) => (
+        <div key={i} className="mb-2 flex flex-wrap items-center gap-2">
+          <input
+            className="input mono w-56"
+            placeholder="caller_phone"
+            value={row.name}
+            disabled={off}
+            onChange={(e) => write(rows.map((r, j) => (j === i ? { ...r, name: e.target.value } : r)))}
+          />
+          <input
+            className="input flex-1"
+            placeholder="empty — the agent fills this in"
+            value={row.value}
+            disabled={off}
+            onChange={(e) => write(rows.map((r, j) => (j === i ? { ...r, value: e.target.value } : r)))}
+          />
+          {!off && (
+            <button type="button" aria-label={`Remove ${row.name}`} className="text-ink-500 hover:text-red-600" onClick={() => write(rows.filter((_, j) => j !== i))}>
+              ✕
+            </button>
+          )}
+        </div>
+      ))}
+      {!off && !!rows.length && (
+        <button type="button" className="btn-ghost mt-1" onClick={() => write([...rows, { name: "", value: "" }])}>
+          + Add a variable
+        </button>
+      )}
+    </Field>
+  );
+}
+
 function PhoneFields({ c, setC, live, perm }: any) {
   const a = c.api || {};
   const set = (patch: any) => setC({ ...c, api: { ...a, ...patch } });
@@ -430,6 +503,8 @@ function PhoneFields({ c, setC, live, perm }: any) {
             <input className="input mono" value={a.initialStateName || ""} disabled={off} onChange={(e) => set({ initialStateName: e.target.value })} />
           </Field>
 
+          <AgentVariables a={a} off={off} set={set} />
+
           <Field label="Send the result back to" hint="Where Sarvam posts what the agent collected. Point it at a REST connector and each call becomes a lead.">
             <div className="flex flex-wrap gap-2">
               <input className="input mono flex-1" value={a.webhookUrl || ""} disabled={off} onChange={(e) => set({ webhookUrl: e.target.value })} placeholder="https://…/api/intake/…" />
@@ -446,7 +521,7 @@ function PhoneFields({ c, setC, live, perm }: any) {
             </div>
           </Field>
 
-          <Field label="What the agent is calling about" hint="Sent as the lead_requirement variable">
+          <Field label="What the agent is calling about" hint="Available to the agent variables above as {{context}}">
             <textarea className="input min-h-[110px]" value={a.context || ""} disabled={off} onChange={(e) => set({ context: e.target.value })} placeholder="The December health package: two options, and whether they would like an appointment this week." />
           </Field>
 

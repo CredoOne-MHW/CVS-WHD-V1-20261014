@@ -22,6 +22,7 @@ import { normalisePhone, validPhone, parseRecipients, parsePasted } from "../sha
 import { COMPANY_MODULES } from "../shared/constants";
 import { CRON_JOBS, S3_AREAS } from "../shared/platform";
 import { assertCanReach } from "../server/routes/co/campaigns";
+import { agentVariables, sarvamError } from "../server/lib/campaigns";
 
 let fails = 0;
 const ok = (name: string, cond: boolean, why = "") => {
@@ -180,8 +181,25 @@ ok("the address is built from the org and workspace, not typed", /orgs\/\$\{enco
 ok("the key goes in the header Sarvam expects", /"X-API-Key": key/.test(worker2), "x-api-key in any other spelling is a 401 nobody can see from here");
 for (const field of ["app_id", "app_version", "app_type", "connection_id", "agent_phone_number", "agent_variables", "user_phone_number", "webhook_config"])
   ok(`the request carries ${field}`, sarvamFn.includes(field), "every field in their documented request has to be there or the call is refused");
-for (const v of ["Call_transcript", "call_length", "call_start", "callback_outcome", "caller_phone", "lead_name", "lead_requirement", "summary", "user_name", "apikey"])
-  ok(`agent variable ${v} is sent`, sarvamFn.includes(v), "Sarvam expects the keys to exist even when the agent fills them in during the call");
+/**
+ * **These ten checks used to assert the opposite, and they were wrong.**
+ *
+ * v1.20.0 asserted that each of the eleven names from Sarvam's example request appears in the built
+ * request, on the belief that Sarvam expects the keys to exist. It does not: the names belong to the app,
+ * and app Conversatio-000a81e0-f073 declared three of them and refused the call with HTTP 422 naming the
+ * rest. So the guard was holding the bug in place — a check written from documentation rather than from
+ * the system's behaviour, which is the only kind that can be confidently wrong.
+ *
+ * What is asserted now is the property that survives: the names come from configuration, and none is
+ * written into the code. The per-name behaviour is covered against `agentVariables` further down.
+ */
+ok(
+  "no agent variable name is baked into the request",
+  !["Call_transcript", "call_length", "call_start", "callback_outcome", "caller_phone", "lead_name", "lead_requirement", "summary", "user_name", "apikey"].some((v) =>
+    new RegExp(`['"\`]?${v}['"\`]?\\s*:`).test(sarvamFn)
+  ),
+  "every app declares its own; a list in the code is right only for the app it was copied from"
+);
 ok(
   "the number is sent in international form",
   /user_phone_number: `\+91\$\{rec\.phone\}`/.test(sarvamFn),
@@ -337,6 +355,76 @@ ok(
   "the first report of this bug read `HTTP 401 · {\"error\":{\"message\":\"(401) Unauthoriz` — truncated exactly where it became useful"
 );
 ok("a test row is labelled as one in the list", /p\.isTest &&/.test(page));
+
+/* ============================================================ agent variables ======================= */
+
+/**
+ * **An agent variable the app has not declared fails the whole call.**
+ *
+ * v1.20.0 hardcoded the eleven names out of Sarvam's example request. That example is a template, not an
+ * inventory of what exists: app Conversatio-000a81e0-f073 declares three of them and answered
+ *
+ *   HTTP 422 · Agent variables '{'summary', 'lead_name', …}' not found in agent variables of app …
+ *
+ * Sarvam documents no endpoint that returns an app's variables, so they cannot be discovered and have to
+ * be configured. These checks are that nothing is hardcoded into the request any more, that an
+ * unconfigured campaign sends none rather than guessing, and that the refusal names what to remove.
+ */
+const req = worker.slice(worker.indexOf("function sarvamRequest"), worker.indexOf("async function sendPhone"));
+ok(
+  "no agent variable name is hardcoded into the request",
+  !/caller_phone:|lead_name:|Call_transcript:|callback_outcome:/.test(req),
+  "a fixed list is wrong for every app that does not happen to match it"
+);
+ok("the request builds them from the campaign's configuration", worker.includes("agent_variables: agentVariables(a, rec)"));
+
+const av = (a: any, rec: any) => agentVariables(a, rec);
+ok("an unconfigured campaign sends no variables at all", JSON.stringify(av({}, { phone: "9", name: "R" })) === "{}", "sending none is accepted; sending a wrong name is not");
+const CONFIGURED = { context: "December package", agentVariables: [
+  { name: "caller_phone", value: "{{phone}}" },
+  { name: "user_name", value: "{{name}}" },
+  { name: "lead_requirement", value: "{{context}}" },
+  { name: "callback_outcome", value: "" },
+] };
+const built = av(CONFIGURED, { phone: "9073963683", name: "Kanak" });
+ok("the recipient's number is substituted", built.caller_phone === "9073963683");
+ok("the recipient's name is substituted", built.user_name === "Kanak");
+ok("the campaign's context is substituted", built.lead_requirement === "December package");
+ok("a variable the agent fills in is sent as an empty string, not dropped", built.callback_outcome === "" && "callback_outcome" in built);
+ok("only the configured names are sent", Object.keys(built).sort().join(",") === "callback_outcome,caller_phone,lead_requirement,user_name");
+ok("a nameless row is ignored rather than sent as an empty key", Object.keys(av({ agentVariables: [{ name: "  ", value: "x" }] }, {})).length === 0);
+ok(
+  "names are matched literally, so Call_transcript and call_transcript stay two variables",
+  Object.keys(av({ agentVariables: [{ name: "Call_transcript" }, { name: "call_transcript" }] }, {})).length === 2,
+  "Sarvam's own example lists both; folding case would silently drop one"
+);
+ok("a missing recipient name becomes empty, not the literal token", av({ agentVariables: [{ name: "n", value: "{{name}}" }] }, {}).n === "");
+
+/* the real function, not a copy of its regex living in the test */
+const REJECTED = '{"error":{"message":"(422) Invalid Parameter","type":"invalid_parameter","code":422,"data":{"details":"Agent variables \'{\'summary\', \'lead_name\', \'apikey\'}\' not found in agent variables of app \'Conversatio-000a81e0-f073\'"}}}';
+const msg422 = sarvamError(422, REJECTED, { appId: "Conversatio-000a81e0-f073" }, "k");
+ok("the 422 names the variables to remove", /summary, lead_name, apikey/.test(msg422), msg422);
+ok("…and says where to remove them", /under Agent variables/.test(msg422), msg422);
+ok("…and does not just hand back the JSON", !msg422.includes("invalid_parameter"), msg422);
+ok(
+  "a 422 that is not about variables still reports what Sarvam said",
+  (() => { const m = sarvamError(422, '{"detail":"app_version must be an integer"}', {}, "k"); return m.includes("app_version must be an integer") && m.includes("422"); })()
+);
+const msg401 = sarvamError(401, '{"error":"nope"}', { orgId: "ORG", workspaceId: "WS" }, "0123456789");
+ok("401 still names the workspace it used", msg401.includes("WS") && msg401.includes("ORG"));
+ok("…and the key's shape but never the key", msg401.includes("10 characters ending 6789") && !msg401.includes("0123456789"));
+
+ok("the campaign stores them", /agentVariables: \[\{ _id: false, name: String, value: String \}\]/.test(unique));
+ok("the route saves them, trimmed and capped", /agentVariables: Array\.isArray\(b\.api\.agentVariables\)/.test(routes) && /\.slice\(0, 50\)/.test(routes));
+ok("…and sends them back to the page", /agentVariables: \(c\.api\.agentVariables \|\| \[\]\)\.map/.test(routes));
+ok(
+  "there is an editor for them, and it is actually on the Sarvam form",
+  /function AgentVariables\(/.test(page) && /<AgentVariables\s+a=\{a\}/.test(page),
+  "a component that exists and is never rendered is the same as no component — asserting only that it is defined misses that entirely"
+);
+ok("…which offers Sarvam's example list as a starting point", /Start from Sarvam/.test(page));
+ok("…and can remove one", /Remove \$\{row\.name\}/.test(page));
+
 
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
