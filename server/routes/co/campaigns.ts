@@ -13,7 +13,7 @@
  */
 import { Router } from "express";
 import multer from "multer";
-import { Campaign, CampaignRecipient, Company, Webhook } from "../../models";
+import { Campaign, CampaignRecipient, Company, Connector, Webhook } from "../../models";
 import { can, tenant } from "../../middleware/auth";
 import { h, badRequest, notFound, HttpError } from "../../lib/http";
 const me = (req: any) => ({ id: String(req.auth.userId), name: req.auth.name as string, companyId: req.auth.companyId });
@@ -22,6 +22,7 @@ import { putAt, signedUrl } from "../../lib/s3";
 import { s3Area } from "../../../shared/platform";
 import { parsePasted, parseRecipients, runCampaign, normalisePhone, validPhone } from "../../lib/campaigns";
 import { randomUUID } from "crypto";
+import { companyBaseUrl } from "./index";
 
 const r = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 * 1024 * 1024 } });
@@ -45,7 +46,7 @@ const publicCampaign = (c: any) => ({
   text: c.text,
   attachments: (c.attachments || []).map((a: any) => ({ kind: a.kind, name: a.name, key: a.key, mime: a.mime })),
   carouselTemplate: c.carouselTemplate,
-  api: c.api ? { url: c.api.url, method: c.api.method, keyHeader: c.api.keyHeader, context: c.api.context, language: c.api.language, keyMasked: c.api.keyEnc ? maskSecret("configured-key-hidden") : undefined, hasKey: !!c.api.keyEnc } : undefined,
+  api: c.api ? { provider: c.api.provider || "generic", orgId: c.api.orgId, workspaceId: c.api.workspaceId, appId: c.api.appId, appVersion: c.api.appVersion, appType: c.api.appType, connectionId: c.api.connectionId, agentPhoneNumber: c.api.agentPhoneNumber, initialBotMessage: c.api.initialBotMessage, initialStateName: c.api.initialStateName, webhookUrl: c.api.webhookUrl, url: c.api.url, method: c.api.method, keyHeader: c.api.keyHeader, context: c.api.context, language: c.api.language, keyMasked: c.api.keyEnc ? maskSecret("configured-key-hidden") : undefined, hasKey: !!c.api.keyEnc } : undefined,
   scheduledAt: c.scheduledAt,
   counts: c.counts,
   startedAt: c.startedAt,
@@ -120,6 +121,18 @@ r.post("/campaigns/webhooks", can("campaigns", "create"), h(async (req, res) => 
   res.status(201).json({ _id: w._id, name: w.name });
 }));
 
+/**
+ * This company's REST connectors, so a phone campaign's webhook can point back at one.
+ *
+ * Pointing Sarvam's webhook at an intake endpoint is what closes the loop: the call happens, and what the
+ * agent collected arrives here as a lead. Typing that address by hand is the step people get wrong.
+ */
+r.get("/campaigns/intake-urls", can("campaigns", "read"), h(async (req, res) => {
+  const items = await Connector.find({ ...tenant(req), type: "rest_api", status: { $ne: "deleted" } }).select("name key").lean<any[]>();
+  const base = await companyBaseUrl(req);
+  res.json({ items: items.map((c) => ({ _id: c._id, name: c.name, url: `${base}/api/intake/${c.key}` })) });
+}));
+
 /* ───────────── create, change, remove ───────────── */
 
 function applyBody(c: any, b: any) {
@@ -130,8 +143,20 @@ function applyBody(c: any, b: any) {
   if (b.scheduledAt !== undefined) c.scheduledAt = b.scheduledAt ? new Date(b.scheduledAt) : undefined;
   if (b.api) {
     const a = c.api || {};
+    const str = (k: string, max = 200) => (b.api[k] !== undefined ? String(b.api[k]).trim().slice(0, max) : a[k]);
     c.api = {
       ...a,
+      provider: b.api.provider === "sarvam" ? "sarvam" : b.api.provider === "generic" ? "generic" : a.provider || "generic",
+      orgId: str("orgId"),
+      workspaceId: str("workspaceId"),
+      appId: str("appId"),
+      appVersion: b.api.appVersion !== undefined ? Number(b.api.appVersion) || undefined : a.appVersion,
+      appType: str("appType", 40) || "agent",
+      connectionId: str("connectionId"),
+      agentPhoneNumber: str("agentPhoneNumber", 20),
+      initialBotMessage: str("initialBotMessage", 500),
+      initialStateName: str("initialStateName", 80),
+      webhookUrl: str("webhookUrl", 500),
       url: b.api.url !== undefined ? String(b.api.url).trim() : a.url,
       method: ["POST", "PUT", "GET"].includes(b.api.method) ? b.api.method : a.method || "POST",
       keyHeader: b.api.keyHeader !== undefined ? String(b.api.keyHeader).trim() || "x-api-key" : a.keyHeader || "x-api-key",
@@ -315,6 +340,16 @@ function assertReady(c: any) {
   if (c.kind === "whatsapp") {
     if (!c.webhookId) throw badRequest("Choose the WhatsApp webhook this should go through");
     if (!String(c.text || "").trim() && !(c.attachments || []).length) throw badRequest("Write the message, or attach something to send");
+  } else if (c.api?.provider === "sarvam") {
+    const miss = [
+      !c.api.orgId && "organisation id",
+      !c.api.workspaceId && "workspace id",
+      !c.api.appId && "app id",
+      !c.api.connectionId && "connection id",
+      !c.api.agentPhoneNumber && "agent phone number",
+      !c.api.keyEnc && "API key",
+    ].filter(Boolean);
+    if (miss.length) throw badRequest(`Sarvam needs the ${miss.join(", ")} before this can call anybody`);
   } else if (!String(c.api?.url || "").trim()) {
     throw badRequest("Add the API address that places the calls");
   }

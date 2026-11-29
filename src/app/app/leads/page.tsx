@@ -303,6 +303,26 @@ function LeadsInner() {
                   </div>
                   <span className="font-bold tabular-nums">{edit.score}</span>
                 </div>
+                {/*
+                  * Why the score is that number.
+                  *
+                  * A score with no reasons is a number people learn to ignore. Each line is the reason as
+                  * it was when the lead was last scored, so it matches the number beside it rather than
+                  * being recalculated against terms that may have changed since.
+                  */}
+                {!!edit.scoreReasons?.length && (
+                  <ul className="mt-3 space-y-1">
+                    {edit.scoreReasons.map((r: any, i: number) => (
+                      <li key={i} className="flex items-start justify-between gap-2 text-xs">
+                        <span className="text-ink-700">{r.label}</span>
+                        <span className={`shrink-0 tabular-nums font-semibold ${r.points < 0 ? "text-ink-500" : "text-hive-700"}`}>
+                          {r.points > 0 ? "+" : ""}
+                          {r.points}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {edit.consent?.whatsapp != null && (
                   <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-700">
                     <ShieldCheck className="h-3.5 w-3.5 text-hive-600" /> WhatsApp consent: {edit.consent.whatsapp ? "Yes" : "No"} · {fmtDate(edit.consent.capturedAt)}

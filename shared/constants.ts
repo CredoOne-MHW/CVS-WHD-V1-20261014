@@ -99,6 +99,7 @@ export const COMPANY_MODULES: ModuleDef[] = [
       { key: "dpdp", label: "DPDP", actions: ["read"] }, // consent: who read the notice, how far they scrolled, what they accepted
     ],
   },
+  { key: "business_ask", label: "Business Ask", group: "Settings", path: "/app/settings/business-ask", icon: "Target" },
   { key: "mobile_app", label: "Mobile App", group: "Settings", path: "/app/settings/mobile-app", icon: "Smartphone" },
   {
     key: "dpdp", label: "DPDP", group: "Settings", path: "/app/settings/dpdp", icon: "ShieldCheck",

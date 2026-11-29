@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { normaliseAsk, scoreWithReasons, WEIGHTS as ASK_WEIGHTS, MAX_FIT as ASK_MAX_FIT } from "@shared/scoring";
+import { forgetAsk } from "../../lib/intake";
 import { normalise as normaliseForm } from "@shared/formspec";
 import multer from "multer";
 import { ctxUpload } from "../../lib/context";
@@ -496,7 +498,7 @@ const baseUrl = (req: any) => process.env.APP_BASE_URL || `${req.headers["x-forw
  * connector on the page, and a slug or custom domain changes about once in the life of a company.
  */
 const urlCache = new Map<string, { at: number; url: string }>();
-async function companyBaseUrl(req: any): Promise<string> {
+export async function companyBaseUrl(req: any): Promise<string> {
   const id = String(req.auth?.companyId || "");
   const fallback = baseUrl(req);
   if (!id) return fallback;
@@ -847,6 +849,48 @@ r.post("/integrations/events/:eventId/retry", can("integrations", "update"), h(a
  * address or a client code, capped at 20, because this feeds a dropdown somebody is typing into: it has to
  * come back inside a keystroke, and a list longer than a screenful is no more useful than a short one.
  */
+/* ───────────── Business Ask — what the opportunity score is measured against ───────────── */
+
+r.get("/business-ask", can("business_ask", "read"), h(async (req, res) => {
+  const c = await Company.findById(req.auth!.companyId).select("businessAsk").lean<any>();
+  res.json({ ask: normaliseAsk(c?.businessAsk), weights: ASK_WEIGHTS, maxFit: ASK_MAX_FIT });
+}));
+
+r.put("/business-ask", can("business_ask", "update"), h(async (req, res) => {
+  const ask = normaliseAsk(req.body?.ask);
+  await Company.updateOne({ _id: req.auth!.companyId }, { businessAsk: ask });
+  forgetAsk(String(req.auth!.companyId)); // the cache would otherwise serve the old terms for a minute
+  res.locals.action = "Update Business Ask";
+  res.locals.item = `${ask.offerings.length + ask.accounts.length + ask.regions.length} terms`;
+  res.json({ ask });
+}));
+
+/**
+ * Score the leads that are already here against the terms as they stand now.
+ *
+ * Without this the setting looks broken: terms are saved, nothing visibly changes, because a lead is
+ * scored only when it is created or touched. Done in one pass with a ceiling rather than as a background
+ * job, so whoever pressed it sees the result and knows it has finished.
+ */
+r.post("/business-ask/rescore", can("business_ask", "update"), h(async (req, res) => {
+  const ask = normaliseAsk((await Company.findById(req.auth!.companyId).select("businessAsk").lean<any>())?.businessAsk);
+  const leads = await Lead.find({ ...tenant(req), deletedAt: null })
+    .select("name companyName address comments campaign medium referral customFields phone whatsapp email consent source status score")
+    .limit(5000);
+  let changed = 0;
+  for (const l of leads) {
+    const { score, reasons } = scoreWithReasons(l, LEAD_STATUSES.indexOf(l.status), ask);
+    if (l.score === score) continue;
+    l.score = score;
+    l.scoreReasons = reasons;
+    await l.save();
+    changed++;
+  }
+  res.locals.action = "Rescore leads";
+  res.locals.item = `${changed} of ${leads.length}`;
+  res.json({ looked: leads.length, changed, capped: leads.length >= 5000 });
+}));
+
 r.get("/people-lookup", can("roles:users", "read"), h(async (req, res) => {
   /**
    * Never a customer, whatever permissions their role happens to carry.
