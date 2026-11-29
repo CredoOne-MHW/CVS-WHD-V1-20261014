@@ -222,7 +222,7 @@ const body = (c: any) => ({
   text: c.text,
   webhookId: c.webhookId || "",
   carouselTemplate: c.carouselTemplate,
-  api: c.api ? { url: c.api.url, method: c.api.method, keyHeader: c.api.keyHeader, context: c.api.context, language: c.api.language, ...(c.api.key !== undefined ? { key: c.api.key } : {}) } : undefined,
+  api: c.api ? { ...c.api, hasKey: undefined, keyMasked: undefined } : undefined,
 });
 
 /* ─────────────────────────────── WhatsApp ─────────────────────────────── */
@@ -373,37 +373,121 @@ function PhoneFields({ c, setC, live, perm }: any) {
   const a = c.api || {};
   const set = (patch: any) => setC({ ...c, api: { ...a, ...patch } });
   const off = live || !perm.update;
+  const sarvam = a.provider === "sarvam";
+  const [urls, setUrls] = useState<any[]>([]);
+  useEffect(() => {
+    api("/co/campaigns/intake-urls").then((r) => setUrls(r.items)).catch(() => setUrls([]));
+  }, []);
+
   return (
     <div className="space-y-4">
-      <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
-        <Field label="API address" required hint="Called once per recipient, with their name and number">
-          <input className="input mono" value={a.url || ""} disabled={off} onChange={(e) => set({ url: e.target.value })} placeholder="https://api.provider.com/v1/calls" />
-        </Field>
-        <Field label="Method">
-          <select className="input" value={a.method || "POST"} disabled={off} onChange={(e) => set({ method: e.target.value })}>
-            <option>POST</option>
-            <option>PUT</option>
-            <option>GET</option>
-          </select>
-        </Field>
-      </div>
-      <div className="grid gap-4 sm:grid-cols-[1fr_2fr]">
-        <Field label="Key header" hint="Left as is for most providers">
-          <input className="input mono" value={a.keyHeader || "x-api-key"} disabled={off} onChange={(e) => set({ keyHeader: e.target.value })} />
-        </Field>
-        <Field label="API key" hint={a.hasKey ? "A key is saved. Type to replace it, or clear the box to remove it." : "Optional — some providers authenticate in the address instead"}>
-          <input className="input mono" type="password" value={a.key ?? ""} disabled={off} placeholder={a.hasKey ? "•••••••• saved" : "Optional"} onChange={(e) => set({ key: e.target.value })} />
-        </Field>
-      </div>
-      <Field label="Language" hint="Whatever your provider expects — en-IN, hi-IN, bn-IN">
-        <input className="input mono" value={a.language || ""} disabled={off} onChange={(e) => set({ language: e.target.value })} placeholder="en-IN" />
+      <Field label="Calls are placed by" hint="Sarvam fills in its own request; Generic posts a plain JSON body to any address">
+        <select className="input" value={a.provider || "generic"} disabled={off} onChange={(e) => set({ provider: e.target.value })}>
+          <option value="generic">Generic API</option>
+          <option value="sarvam">Sarvam — outbound agent</option>
+        </select>
       </Field>
-      <Field label="Context to speak" hint="What the voice agent should say, or work from">
-        <textarea className="input min-h-[140px]" value={a.context || ""} disabled={off} onChange={(e) => set({ context: e.target.value })} placeholder="You are calling on behalf of … Tell them about … and ask whether they would like an appointment." />
-      </Field>
-      <p className="text-xs text-ink-500">
-        Each call posts <code className="mono">phone</code>, <code className="mono">name</code>, <code className="mono">context</code>, <code className="mono">language</code>, <code className="mono">campaign</code> and <code className="mono">campaign_id</code>. Use <b>Test</b> before sending to the whole list.
-      </p>
+
+      {sarvam ? (
+        <>
+          <div className="rounded-xl bg-hive-50/70 p-3 text-xs text-ink-600">
+            Everything below comes from your Sarvam workspace. The address is built for you:
+            <code className="mono mt-1 block break-all text-[11px] text-ink-900">
+              https://apps.sarvam.ai/api/outbounds/v1/orgs/{a.orgId || "<org>"}/workspaces/{a.workspaceId || "<workspace>"}/outbounds
+            </code>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Organisation id" required>
+              <input className="input mono" value={a.orgId || ""} disabled={off} onChange={(e) => set({ orgId: e.target.value })} placeholder="01a2239b-387b-…" />
+            </Field>
+            <Field label="Workspace id" required>
+              <input className="input mono" value={a.workspaceId || ""} disabled={off} onChange={(e) => set({ workspaceId: e.target.value })} placeholder="01a2239b-3883-…" />
+            </Field>
+            <Field label="API key" required hint={a.hasKey ? "A key is saved. Type to replace it." : "Sent as the X-API-Key header"}>
+              <input className="input mono" type="password" value={a.key ?? ""} disabled={off} placeholder={a.hasKey ? "•••••••• saved" : ""} onChange={(e) => set({ key: e.target.value })} />
+            </Field>
+            <Field label="Agent phone number" required hint="The number the call comes from">
+              <input className="input mono" value={a.agentPhoneNumber || ""} disabled={off} onChange={(e) => set({ agentPhoneNumber: e.target.value })} placeholder="+918064265252" />
+            </Field>
+            <Field label="App id" required>
+              <input className="input mono" value={a.appId || ""} disabled={off} onChange={(e) => set({ appId: e.target.value })} placeholder="Conversatio-000a81e0-f073" />
+            </Field>
+            <Field label="App version" required>
+              <input className="input mono" type="number" value={a.appVersion ?? ""} disabled={off} onChange={(e) => set({ appVersion: e.target.value })} placeholder="8" />
+            </Field>
+            <Field label="Connection id" required>
+              <input className="input mono" value={a.connectionId || ""} disabled={off} onChange={(e) => set({ connectionId: e.target.value })} placeholder="f446e205-18-4005c9d2-ef1e" />
+            </Field>
+            <Field label="App type">
+              <input className="input mono" value={a.appType || "agent"} disabled={off} onChange={(e) => set({ appType: e.target.value })} />
+            </Field>
+          </div>
+
+          <Field label="Opening line" hint="What the agent says first. {{name}} becomes the recipient's name.">
+            <input className="input" value={a.initialBotMessage || ""} disabled={off} onChange={(e) => set({ initialBotMessage: e.target.value })} placeholder="Hello {{name}}, this is Visakha calling from Credovation." />
+          </Field>
+          <Field label="Entry state" hint="Leave empty to start where the app normally starts">
+            <input className="input mono" value={a.initialStateName || ""} disabled={off} onChange={(e) => set({ initialStateName: e.target.value })} />
+          </Field>
+
+          <Field label="Send the result back to" hint="Where Sarvam posts what the agent collected. Point it at a REST connector and each call becomes a lead.">
+            <div className="flex flex-wrap gap-2">
+              <input className="input mono flex-1" value={a.webhookUrl || ""} disabled={off} onChange={(e) => set({ webhookUrl: e.target.value })} placeholder="https://…/api/intake/…" />
+              {!off && !!urls.length && (
+                <select className="input w-auto" value="" onChange={(e) => e.target.value && set({ webhookUrl: e.target.value })}>
+                  <option value="">Use a connector…</option>
+                  {urls.map((u) => (
+                    <option key={u._id} value={u.url}>
+                      {u.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </Field>
+
+          <Field label="What the agent is calling about" hint="Sent as the lead_requirement variable">
+            <textarea className="input min-h-[110px]" value={a.context || ""} disabled={off} onChange={(e) => set({ context: e.target.value })} placeholder="The December health package: two options, and whether they would like an appointment this week." />
+          </Field>
+
+          <p className="text-xs text-ink-500">
+            Each call sends <code className="mono">caller_phone</code>, <code className="mono">lead_name</code>, <code className="mono">user_name</code> and <code className="mono">lead_requirement</code> as agent variables, with the recipient's number as{" "}
+            <code className="mono">user_config.user_phone_number</code>. The variables the agent fills in during the call — summary, transcript, call length — are sent empty and come back on the webhook.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+            <Field label="API address" required hint="Called once per recipient, with their name and number">
+              <input className="input mono" value={a.url || ""} disabled={off} onChange={(e) => set({ url: e.target.value })} placeholder="https://api.provider.com/v1/calls" />
+            </Field>
+            <Field label="Method">
+              <select className="input" value={a.method || "POST"} disabled={off} onChange={(e) => set({ method: e.target.value })}>
+                <option>POST</option>
+                <option>PUT</option>
+                <option>GET</option>
+              </select>
+            </Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-[1fr_2fr]">
+            <Field label="Key header" hint="Left as is for most providers">
+              <input className="input mono" value={a.keyHeader || "x-api-key"} disabled={off} onChange={(e) => set({ keyHeader: e.target.value })} />
+            </Field>
+            <Field label="API key" hint={a.hasKey ? "A key is saved. Type to replace it, or clear the box to remove it." : "Optional — some providers authenticate in the address instead"}>
+              <input className="input mono" type="password" value={a.key ?? ""} disabled={off} placeholder={a.hasKey ? "•••••••• saved" : "Optional"} onChange={(e) => set({ key: e.target.value })} />
+            </Field>
+          </div>
+          <Field label="Language" hint="Whatever your provider expects — en-IN, hi-IN, bn-IN">
+            <input className="input mono" value={a.language || ""} disabled={off} onChange={(e) => set({ language: e.target.value })} placeholder="en-IN" />
+          </Field>
+          <Field label="Context to speak" hint="What the voice agent should say, or work from">
+            <textarea className="input min-h-[140px]" value={a.context || ""} disabled={off} onChange={(e) => set({ context: e.target.value })} placeholder="You are calling on behalf of … Tell them about … and ask whether they would like an appointment." />
+          </Field>
+          <p className="text-xs text-ink-500">
+            Each call posts <code className="mono">phone</code>, <code className="mono">name</code>, <code className="mono">context</code>, <code className="mono">language</code>, <code className="mono">campaign</code> and <code className="mono">campaign_id</code>. Use <b>Test</b> before sending to the whole list.
+          </p>
+        </>
+      )}
     </div>
   );
 }

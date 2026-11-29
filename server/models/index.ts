@@ -124,6 +124,11 @@ const CompanySchema = new Schema(
     mobileModules: { type: [String], default: undefined },
     /* Super Admin › Company › White label — see shared/platform.ts WhiteLabel */
     whiteLabel: { type: Mixed, default: {} },
+    /**
+     * What this company is actually looking for — the terms the opportunity score is measured against.
+     * Empty means the score is exactly what it always was.
+     */
+    businessAsk: { offerings: [String], accounts: [String], regions: [String] },
     /* Super Admin › Company › Cron Jobs: { [job key]: { on, unit, every, at } } — absent = the platform default */
     cron: { type: Mixed, default: {} },
     /* Super Admin › Company › Retention Policy: { [log kind]: days } — 0 = keep for ever, absent = the default */
@@ -339,6 +344,8 @@ const LeadSchema = new Schema(
     lostReason: String,
     lostReasonOther: String,
     score: { type: Number, default: 0 },
+    /** Why the score is what it is, as it was when the lead was last scored. */
+    scoreReasons: [{ label: String, points: Number }],
     nextFollowUpAt: { type: Date, index: true },
     assignedTo: { type: ObjectId, ref: "User" },
     consent: {
@@ -812,6 +819,19 @@ const CampaignSchema = new Schema(
 
     /* Phone */
     api: {
+      /** "generic" is the plain HTTP call shipped in v1.19.0; "sarvam" builds Sarvam's outbound request. */
+      provider: { type: String, enum: ["generic", "sarvam"], default: "generic" },
+      /* Sarvam */
+      orgId: String,
+      workspaceId: String,
+      appId: String,
+      appVersion: Number,
+      appType: { type: String, default: "agent" },
+      connectionId: String,
+      agentPhoneNumber: String,
+      initialBotMessage: String,
+      initialStateName: String,
+      webhookUrl: String,
       url: String,
       method: { type: String, enum: ["POST", "PUT", "GET"], default: "POST" },
       keyEnc: String, // encrypted; optional, as some providers authenticate in the URL

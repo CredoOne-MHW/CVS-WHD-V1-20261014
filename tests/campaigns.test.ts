@@ -170,5 +170,36 @@ ok(
   "the platform hands over a URL; whether a provider sends a picture is the provider's template, and claiming otherwise would be a lie on screen"
 );
 
+/* ------------------------------------------------- Sarvam's outbound request ----------------------- */
+
+const worker2 = readFileSync("server/lib/campaigns.ts", "utf8");
+const sarvamFn = worker2.slice(worker2.indexOf("function sarvamRequest"), worker2.indexOf("/** One phone recipient"));
+
+ok("the address is built from the org and workspace, not typed", /orgs\/\$\{encodeURIComponent\(a\.orgId\)\}\/workspaces\/\$\{encodeURIComponent\(a\.workspaceId\)\}\/outbounds/.test(sarvamFn));
+ok("the key goes in the header Sarvam expects", /"X-API-Key": key/.test(worker2), "x-api-key in any other spelling is a 401 nobody can see from here");
+for (const field of ["app_id", "app_version", "app_type", "connection_id", "agent_phone_number", "agent_variables", "user_phone_number", "webhook_config"])
+  ok(`the request carries ${field}`, sarvamFn.includes(field), "every field in their documented request has to be there or the call is refused");
+for (const v of ["Call_transcript", "call_length", "call_start", "callback_outcome", "caller_phone", "lead_name", "lead_requirement", "summary", "user_name", "apikey"])
+  ok(`agent variable ${v} is sent`, sarvamFn.includes(v), "Sarvam expects the keys to exist even when the agent fills them in during the call");
+ok(
+  "the number is sent in international form",
+  /user_phone_number: `\+91\$\{rec\.phone\}`/.test(sarvamFn),
+  "recipients are stored as ten digits; the API wants +91"
+);
+ok("the result comes back with the recipient and the campaign on it", /metadata: \{ lead_id: String\(rec\._id\), campaign_id: String\(campaign\._id\) \}/.test(sarvamFn));
+ok(
+  "a missing Sarvam field is refused before anybody is called",
+  /Sarvam needs the \$\{miss\.join\(", "\)\} before this can call anybody/.test(routes),
+  "finding out halfway through a list is the expensive way to learn the app id was blank"
+);
+ok(
+  "the generic provider still works exactly as it did",
+  /if \(!a\.url\) return \{ ok: false, error: "No API address is set on this campaign" \}/.test(worker2) && /provider: \{ type: String, enum: \["generic", "sarvam"\], default: "generic" \}/.test(readFileSync("server/models/index.ts", "utf8")),
+  "v1.19.0's plain HTTP call is the default and is not replaced"
+);
+
+const page2 = readFileSync("src/app/app/campaigns/page.tsx", "utf8");
+ok("the webhook can be pointed at a connector in one click", /campaigns\/intake-urls/.test(page2), "typing an intake address by hand is the step people get wrong");
+
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
