@@ -20,7 +20,7 @@ const me = (req: any) => ({ id: String(req.auth.userId), name: req.auth.name as 
 import { encrypt, maskSecret } from "../../lib/crypto";
 import { putAt, signedUrl } from "../../lib/s3";
 import { s3Area } from "../../../shared/platform";
-import { parsePasted, parseRecipients, runCampaign, normalisePhone, validPhone } from "../../lib/campaigns";
+import { parsePasted, parseRecipients, runCampaign, sendTest, normalisePhone, validPhone } from "../../lib/campaigns";
 import { randomUUID } from "crypto";
 import { companyBaseUrl } from "../../lib/baseurl";
 
@@ -162,8 +162,15 @@ function applyBody(c: any, b: any) {
       keyHeader: b.api.keyHeader !== undefined ? String(b.api.keyHeader).trim() || "x-api-key" : a.keyHeader || "x-api-key",
       context: b.api.context !== undefined ? String(b.api.context).slice(0, 4000) : a.context,
       language: b.api.language !== undefined ? String(b.api.language).trim().slice(0, 40) : a.language,
-      /* an empty string clears the key; undefined leaves whatever is stored alone */
-      keyEnc: b.api.key === undefined ? a.keyEnc : b.api.key === "" ? undefined : encrypt(String(b.api.key)),
+      /**
+       * An empty string clears the key; undefined leaves whatever is stored alone.
+       *
+       * **Trimmed, like every other field here.** A key is pasted, and a paste out of a console, a mail or
+       * a chat routinely carries a trailing newline or a leading space. It is invisible in a password box,
+       * it survives into the `X-API-Key` header, and the provider answers 401 — which reads as a wrong key
+       * rather than a whitespace character nobody can see.
+       */
+      keyEnc: b.api.key === undefined ? a.keyEnc : !String(b.api.key).trim() ? undefined : encrypt(String(b.api.key).trim()),
     };
   }
 }
@@ -290,7 +297,7 @@ r.delete("/campaigns/:id/recipients", can("campaigns", "update"), h(async (req, 
   const one = req.query.phone ? normalisePhone(req.query.phone) : null;
   const q = one ? { campaignId: c._id, phone: one } : { campaignId: c._id };
   const { deletedCount } = await CampaignRecipient.deleteMany(q);
-  c.counts.total = await CampaignRecipient.countDocuments({ campaignId: c._id });
+  c.counts.total = await CampaignRecipient.countDocuments({ campaignId: c._id, isTest: { $ne: true } }); // a test row is not a recipient
   await c.save();
   res.locals.action = "Remove campaign recipients";
   res.json({ removed: deletedCount || 0, total: c.counts.total });
@@ -325,7 +332,7 @@ async function addRecipients(c: any, people: { name: string; phone: string }[]) 
   if (!people.length) return 0;
   const docs = people.map((p) => ({ companyId: c.companyId, campaignId: c._id, name: p.name, phone: p.phone }));
   const out = await CampaignRecipient.insertMany(docs, { ordered: false }).catch((e: any) => e?.insertedDocs || []);
-  c.counts.total = await CampaignRecipient.countDocuments({ campaignId: c._id });
+  c.counts.total = await CampaignRecipient.countDocuments({ campaignId: c._id, isTest: { $ne: true } }); // a test row is not a recipient
   await c.save();
   return Array.isArray(out) ? out.length : 0;
 }
@@ -433,27 +440,29 @@ r.post("/campaigns/:id/test", canSend, h(async (req, res) => {
   if (!validPhone(phone)) throw badRequest("Give a 10-digit mobile number to test with");
   assertCanReach(c);
 
-  const test = await CampaignRecipient.findOneAndUpdate(
+  /**
+   * A test sends to this one number and to nobody else, and the campaign is left exactly as it was.
+   *
+   * It used to flip the campaign to `sending` and hand the whole thing to the real worker. See `sendTest`
+   * for what that cost. Nothing here writes to `c`: no status, no counts, no `finishedAt`.
+   */
+  const existing = await CampaignRecipient.findOne({ campaignId: c._id, phone, companyId: c.companyId }).lean<any>();
+  if (existing && !existing.isTest)
+    throw badRequest("That number is already on this campaign's recipient list — test with a different number, or send the campaign");
+
+  const rec = await CampaignRecipient.findOneAndUpdate(
     { campaignId: c._id, phone, companyId: c.companyId },
-    { $setOnInsert: { name: String(req.body?.name || "Test").slice(0, 80) }, status: "pending" },
+    { $set: { name: String(req.body?.name || "Test").slice(0, 80), isTest: true, status: "pending", error: undefined }, $inc: { attempts: 1 } },
     { upsert: true, new: true }
   );
-  const was = c.status;
-  c.set({ status: "sending" });
-  await c.save();
-  try {
-    const out = await runCampaign(c._id, 8_000);
-    res.locals.action = "Test campaign";
-    res.locals.item = `${c.name} · ${phone}`;
-    const after = await CampaignRecipient.findById(test._id).lean<any>();
-    res.json({ ok: after?.status === "sent", status: after?.status, error: after?.error, ...out });
-  } finally {
-    const fresh = await Campaign.findById(c._id);
-    if (fresh && fresh.status === "sending") {
-      fresh.set({ status: was === "sending" ? "paused" : was });
-      await fresh.save();
-    }
-  }
+
+  const r = await sendTest(c, rec);
+  rec.set({ status: r.ok ? "sent" : "failed", error: r.ok ? undefined : r.error, sentAt: r.ok ? new Date() : undefined });
+  await rec.save();
+
+  res.locals.action = "Test campaign";
+  res.locals.item = `${c.name} · ${phone} · ${r.ok ? "sent" : "failed"}`;
+  res.json({ ok: r.ok, status: rec.status, error: r.error, sent: r.ok ? 1 : 0, failed: r.ok ? 0 : 1, left: 0 });
 }));
 
 export default r;
