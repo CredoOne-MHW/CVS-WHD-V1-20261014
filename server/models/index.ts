@@ -869,6 +869,15 @@ const CampaignRecipientSchema = new Schema(
     error: String,
     sentAt: Date,
     attempts: { type: Number, default: 0 },
+    /**
+     * A row created by **Test on this number**, not by the recipient list.
+     *
+     * It exists so the result is visible on the Recipients tab, and it is excluded from everything the
+     * campaign itself does: the worker never claims it, and it is not counted in sent or failed. Before
+     * v1.20.2 a test wrote an ordinary row and then ran the real campaign worker over the whole queue,
+     * which finished the campaign and could have dialled the actual list.
+     */
+    isTest: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

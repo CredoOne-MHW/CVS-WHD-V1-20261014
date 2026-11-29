@@ -599,11 +599,21 @@ function People({ c, setC, live, perm }: any) {
             <tbody>
               {rows.map((p) => (
                 <tr key={p._id}>
-                  <td className="td">{p.name || "—"}</td>
-                  <td className="td mono">{p.phone}</td>
                   <td className="td">
+                    {p.name || "—"}
+                    {p.isTest && <span className="ml-2 rounded-full bg-hive-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-hive-700">test</span>}
+                  </td>
+                  <td className="td mono">{p.phone}</td>
+                  {/**
+                   * The whole reason, wrapped, not the first 48 characters of it.
+                   *
+                   * A truncated failure read `HTTP 401 · {"error":{"message":"(401) Unauthoriz` — it cut off
+                   * exactly where the useful part began, and the full text was reachable only by hovering,
+                   * which is nothing on a touchscreen. A failure nobody can read is a failure nobody can fix.
+                   */}
+                  <td className="td align-top">
                     <Badge color={p.status === "sent" ? "green" : p.status === "failed" ? "red" : "gray"}>{p.status}</Badge>
-                    {p.error && <span className="ml-2 text-xs text-red-700" title={p.error}>{p.error.slice(0, 48)}</span>}
+                    {p.error && <div className="mt-1 max-w-xl whitespace-pre-wrap break-words text-xs leading-snug text-red-700">{p.error}</div>}
                   </td>
                   <td className="td text-xs text-ink-500">{p.sentAt ? fmtDate(p.sentAt) : "—"}</td>
                   <td className="td text-right">
