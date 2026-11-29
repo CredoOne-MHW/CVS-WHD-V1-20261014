@@ -477,5 +477,72 @@ ok("an unsaved campaign is told to save rather than given a failed request", /Sa
 ok("a failure from Sarvam is shown in full here too", /whitespace-pre-wrap break-words text-xs leading-snug text-red-700/.test(page));
 
 
+/* ============================================================ what is shown is what is sent ======== */
+
+/**
+ * **A select whose value matches none of its options shows the first option.**
+ *
+ * v1.22.0 shipped a version dropdown bound to the saved app version. Open a campaign saved with version 8
+ * against a workspace whose list holds only v11, and the browser shows **v11** while the request still
+ * carries **8** — a screen reading "Visakha inbound line, v11" above an App version box reading 8, and
+ * the call going to a version nobody chose. That is a wrong call placed by a correct-looking screen,
+ * which is the worst kind, and the picker I added one release ago is what caused it.
+ */
+ok(
+  "the saved version is always one of the options",
+  /savedVersion && !listed && <option value=\{savedVersion\}>/.test(page),
+  "otherwise the dropdown silently displays a different version from the one being sent"
+);
+ok("…and there is an option for no version at all", /<option value="">No version<\/option>/.test(page), "so 'nothing chosen' can be shown as nothing rather than as the first entry");
+ok("…and choosing it clears rather than sending NaN", /e\.target\.value === "" \? undefined : Number\(e\.target\.value\)/.test(page));
+ok("an app id that is not in the workspace is said so, not hidden", /current app id is not in this workspace/.test(page));
+ok(
+  "a version not in the workspace is warned about",
+  /Version \{savedVersion\} is not deployed in this workspace/.test(page),
+  "the call would go to a version that cannot be seen on this screen"
+);
+
+/**
+ * The agent chosen in the reported screenshot was named "Visakha inbound line", and the symptom was an
+ * agent that answered with its own questions instead of the configured opening line. Sarvam returns
+ * `channel_direction` per deployment and this platform was reading it and showing nothing.
+ */
+ok("the direction is read from Sarvam", /channel_direction/.test(worker));
+ok("an inbound-only deployment is labelled in the list", /inbound only/.test(page));
+ok("…and warned about when chosen", /This deployment is inbound only/.test(page) && /const inboundOnly = chosen\?\.direction === "inbound"/.test(page));
+ok(
+  "…but not refused",
+  !/throw.*inbound/i.test(routes),
+  "Sarvam does not document that an inbound deployment refuses an outbound call; refusing it here would be a guess"
+);
+
+/* ============================================================ language, and the voice ============== */
+
+ok("the opening language is sent as Sarvam names it", /initial_language_name: a\.initialLanguage/.test(worker));
+ok("…only when one is set", /a\.initialBotMessage \|\| a\.initialStateName \|\| a\.initialLanguage/.test(worker), "an empty override must not be sent as an empty string");
+ok("…and the campaign stores it", /initialLanguage: String/.test(unique));
+ok(
+  "…from the thirteen Sarvam accepts, defined once",
+  /export const SARVAM_LANGUAGES/.test(readFileSync("shared/sarvam.ts", "utf8")) && /from "@shared\/sarvam"/.test(page),
+  "a second copy of this list drifts, and the symptom is a language that looks selectable and is refused"
+);
+ok("…with every value from their schema", (() => {
+  const src = readFileSync("shared/sarvam.ts", "utf8");
+  return ["Bengali","Gujarati","Kannada","Malayalam","Tamil","Telugu","Punjabi","Sanskrit","Odia","Marathi","Hindi","English","Assamese"].every((l) => src.includes(`"${l}"`));
+})());
+ok(
+  "the page says plainly that the voice cannot be set from here",
+  /The voice is not set from here/.test(page),
+  "there is no voice field in Sarvam's outbound request; leaving that unsaid sends people looking for a setting that does not exist"
+);
+/** Comments stripped, because the explanation of why there is no voice field contains the word "voice". */
+const codeOnly = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+ok(
+  "…and no voice field is invented in the request",
+  !/voice/i.test(codeOnly(worker.slice(worker.indexOf("function sarvamRequest"), worker.indexOf("async function sendPhone")))),
+  "a field Sarvam does not document would be ignored at best"
+);
+
+
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
