@@ -28,6 +28,7 @@ import { suppress, fromProspecting } from "../../lib/suppress";
 import { testProspect, runProspectNow, BLOCKED_SITES } from "../../lib/prospect";
 import ssoRoutes from "./sso";
 import chatRoutes from "./chat";
+import campaignRoutes from "./campaigns";
 import { disconnect as ssoDisconnect } from "../../lib/oauth";
 import { isSsoType } from "../../../shared/sso";
 import clientRoutes, { businessBody, applyBusiness, safeLead, assertServices, applyServiceLines, syncPlanLicenses, serviceLinesBody } from "./clients";
@@ -53,6 +54,7 @@ r.use("/integrations", (req, res, next) => {
 // Vercel caps request bodies at ~4.5 MB; keep uploads under that.
 r.use(clientRoutes); // Client module + service master
 r.use(chatRoutes); // Chats: one-to-one, groups, notices, push devices
+r.use(campaignRoutes); // Campaign: WhatsApp and phone
 import homeRoutes from "./home";
 r.use(ssoRoutes); // sign-in connectors (Facebook, Instagram, LinkedIn, Google Sheets)
 
