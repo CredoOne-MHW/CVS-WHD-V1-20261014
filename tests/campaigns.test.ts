@@ -21,6 +21,7 @@ import { readFileSync } from "fs";
 import { normalisePhone, validPhone, parseRecipients, parsePasted } from "../shared/recipients";
 import { COMPANY_MODULES } from "../shared/constants";
 import { CRON_JOBS, S3_AREAS } from "../shared/platform";
+import { assertCanReach } from "../server/routes/co/campaigns";
 
 let fails = 0;
 const ok = (name: string, cond: boolean, why = "") => {
@@ -200,6 +201,52 @@ ok(
 
 const page2 = readFileSync("src/app/app/campaigns/page.tsx", "utf8");
 ok("the webhook can be pointed at a connector in one click", /campaigns\/intake-urls/.test(page2), "typing an intake address by hand is the step people get wrong");
+
+/* ------------------------------------- one readiness check, for every way of reaching somebody ----- */
+
+/**
+ * Run for real rather than grepped, because the bug was not a missing line — it was a second copy of
+ * this judgement that never learned about a provider added later.
+ */
+
+const threw = (c: any) => {
+  try {
+    assertCanReach(c);
+    return null;
+  } catch (e: any) {
+    return String(e?.message || e);
+  }
+};
+
+const SARVAM_OK = {
+  kind: "phone",
+  api: { provider: "sarvam", orgId: "org", workspaceId: "ws", appId: "Conversatio-1", connectionId: "conn", agentPhoneNumber: "+918064265252", keyEnc: "enc" },
+};
+ok(
+  "a complete Sarvam campaign is ready, with no API address anywhere",
+  threw(SARVAM_OK) === null,
+  `${threw(SARVAM_OK)} — Sarvam builds its address from the org and workspace, so there is no url to fill in and asking for one is the bug`
+);
+ok("…and Test accepts it too", /assertCanReach\(c\);/.test(routes.slice(routes.indexOf('r.post("/campaigns/:id/test"'))), "Test kept its own shorter copy, which is how this happened");
+ok("a missing Sarvam field is still named", (threw({ ...SARVAM_OK, api: { ...SARVAM_OK.api, appId: "" } }) || "").includes("app id"));
+ok("a missing Sarvam key is still named", (threw({ ...SARVAM_OK, api: { ...SARVAM_OK.api, keyEnc: "" } }) || "").includes("API key"));
+ok("a generic campaign still needs its address", (threw({ kind: "phone", api: { provider: "generic" } }) || "").includes("API address"));
+ok("…and is happy once it has one", threw({ kind: "phone", api: { provider: "generic", url: "https://x/y" } }) === null);
+ok("a campaign with no provider set behaves as generic, as before", (threw({ kind: "phone", api: {} }) || "").includes("API address"));
+ok("WhatsApp still needs a webhook", (threw({ kind: "whatsapp" }) || "").includes("webhook"));
+ok("…and something to say", (threw({ kind: "whatsapp", webhookId: "w" }) || "").includes("Write the message"));
+ok("…and is ready with both", threw({ kind: "whatsapp", webhookId: "w", text: "hello" }) === null);
+
+ok(
+  "only one place decides whether a campaign can reach anybody",
+  (routes.match(/Add the API address/g) || []).length === 1,
+  "two copies of this judgement is exactly how Test came to disagree with Send"
+);
+ok(
+  "sending additionally needs a list, and a test does not",
+  /function assertReady\(c: any\) \{\s*if \(!c\.counts\?\.total\) throw badRequest\("Add some recipients first"\);\s*assertCanReach\(c\);/.test(routes),
+  "a test brings its own number, so it must not demand recipients"
+);
 
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
