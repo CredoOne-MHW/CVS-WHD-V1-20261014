@@ -171,5 +171,59 @@ ok(
 );
 ok("…and the adapter no longer reads through an undefined payload", /payload\?\.lead_id/.test(intake));
 
+/* ----------------------------------- declared fields must survive the shapes they arrive in -------- */
+
+import { readableValue } from "../server/lib/intake";
+
+/** The payload a voice agent actually sends: scalars, and a transcript that is a list of turns. */
+const CALL = {
+  caller_phone: "9830163683",
+  summary: "Kanak Sarkar inquired about co-working space management solutions.",
+  call_length: 106,
+  call_start: "2026-11-29T12:05:36",
+  Call_transcript: [
+    { role: "agent", en_text: "Hello, thank you for calling Credovation." },
+    { role: "user", en_text: "I want to know how you provide co-working space solutions?" },
+  ],
+};
+
+ok("a number survives", readableValue(CALL.call_length) === "106");
+ok("a timestamp survives", readableValue(CALL.call_start) === "2026-11-29T12:05:36");
+ok(
+  "a transcript becomes the conversation, not nothing",
+  readableValue(CALL.Call_transcript) === "agent: Hello, thank you for calling Credovation.\nuser: I want to know how you provide co-working space solutions?",
+  `got: ${JSON.stringify(readableValue(CALL.Call_transcript))}\n        the first version skipped anything that was not a scalar, which is exactly the field worth having`
+);
+ok("a plain list becomes lines", readableValue(["one", "two"]) === "one\ntwo");
+ok("an object becomes its own fields", readableValue({ a: 1, b: "x" }) === "a: 1\nb: x");
+ok("nothing is still nothing", readableValue(null) === undefined && readableValue("") === undefined && readableValue("   ") === undefined);
+ok(
+  "a very long value is capped",
+  (readableValue("x".repeat(50_000)) || "").length <= 20_000,
+  "a transcript should not be able to make one lead document enormous"
+);
+
+ok(
+  "a declared key is found even if its case is different",
+  /const want = String\(key\)\.toLowerCase\(\)/.test(intake),
+  "Call_transcript against call_transcript is a typo that should not cost a support round trip"
+);
+
+/* the merge, which dropped all of them */
+ok(
+  "custom fields survive a merge onto an existing lead",
+  /existing\.customFields = \{ \.\.\.\(existing\.customFields \|\| \{\}\), \.\.\.input\.customFields \}/.test(intake),
+  "the merge filled the lead's own columns and never mentioned custom fields, so a repeat caller's summary went nowhere"
+);
+ok(
+  "…and mongoose is told, because the field is Mixed",
+  /markModified\("customFields"\)/.test(intake),
+  "a Mixed field changed in place is not saved unless it is marked — it would look right in memory and never reach the database"
+);
+
+const leadsPage = readFileSync("src/app/app/leads/page.tsx", "utf8");
+ok("a multi-line value keeps its lines on screen", /whitespace-pre-wrap/.test(leadsPage), "a transcript rendered as one wrapped line is unreadable");
+ok("a long one can be opened and closed", /Show less/.test(leadsPage), "twenty turns of conversation must not push the rest of the lead off the screen");
+
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
