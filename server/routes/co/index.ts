@@ -594,6 +594,19 @@ async function connectorConfig(type: string, cfg: any) {
    * one shape the public page and the intake endpoint both read. Nothing saved means the original form.
    */
   if (type === "qr_campaign" || type === "website_form") return cfg?.form ? { form: normaliseForm(cfg.form) } : undefined;
+  /*
+   * Extra fields a REST sender wants kept on the lead.
+   *
+   * Only what is declared here is kept, so a sender cannot push arbitrary data onto a lead by adding keys
+   * to its payload. Each one is stored under its label, which is also how it is shown.
+   */
+  if (type === "rest_api") {
+    const fields = (Array.isArray(cfg?.fields) ? cfg.fields : [])
+      .map((f: any) => ({ key: String(f?.key || "").trim(), label: String(f?.label || "").trim() || String(f?.key || "").trim() }))
+      .filter((f: any, i: number, all: any[]) => f.key && all.findIndex((x) => x.key === f.key) === i)
+      .slice(0, 30);
+    return fields.length ? { fields } : undefined;
+  }
   if (type === "tradeindia") return parse(tradeIndiaCfg, cfg || {});
   if (type === "google_ads") return cfg ? parse(googleAdsCfg, cfg) : undefined;
   if (type === "shopify") return parse(shopifyCfg, cfg || {});
@@ -749,12 +762,12 @@ r.get("/integrations/:id/events", can("integrations", "read"), h(async (req, res
 /** Deliveries that could not be stored as leads, across every connector — nothing is lost silently. */
 r.get("/integrations/failures", can("integrations", "read"), h(async (req, res) => {
   const { page, limit, skip } = paging(req.query);
-  const q = { ...tenant(req), status: { $in: ["failed", "dead"] } };
+  const q = { ...tenant(req), status: { $in: ["failed", "dead"] }, dismissedAt: null };
   const [items, total, retrying, stopped, conns] = await Promise.all([
     IntakeEvent.find(q).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit).lean<any[]>(),
     IntakeEvent.countDocuments(q),
-    IntakeEvent.countDocuments({ ...tenant(req), status: "failed" }),
-    IntakeEvent.countDocuments({ ...tenant(req), status: "dead" }),
+    IntakeEvent.countDocuments({ ...tenant(req), status: "failed", dismissedAt: null }),
+    IntakeEvent.countDocuments({ ...tenant(req), status: "dead", dismissedAt: null }),
     Connector.find(tenant(req)).select("name type").lean<any[]>(),
   ]);
   const by = new Map(conns.map((c) => [String(c._id), c]));
@@ -769,7 +782,7 @@ r.get("/integrations/failures", can("integrations", "read"), h(async (req, res) 
 
 /** Retry every stuck delivery at once (bounded per call, so the request stays fast). */
 r.post("/integrations/failures/retry-all", can("integrations", "update"), h(async (req, res) => {
-  const evs = await IntakeEvent.find({ ...tenant(req), status: { $in: ["failed", "dead"] } }).sort({ createdAt: 1 }).limit(50).lean<any[]>();
+  const evs = await IntakeEvent.find({ ...tenant(req), status: { $in: ["failed", "dead"] }, dismissedAt: null }).sort({ createdAt: 1 }).limit(50).lean<any[]>();
   let ok = 0;
   for (const ev of evs) {
     const c = await Connector.findById(ev.connectorId).lean();
@@ -779,7 +792,37 @@ r.post("/integrations/failures/retry-all", can("integrations", "update"), h(asyn
   }
   res.locals.action = "Retry stuck deliveries";
   res.locals.item = `${evs.length} delivery(ies)`;
-  res.json({ tried: evs.length, ok, left: await IntakeEvent.countDocuments({ ...tenant(req), status: { $in: ["failed", "dead"] } }) });
+  res.json({ tried: evs.length, ok, left: await IntakeEvent.countDocuments({ ...tenant(req), status: { $in: ["failed", "dead"] }, dismissedAt: null }) });
+}));
+
+/**
+ * Set a stuck delivery aside.
+ *
+ * Deliberately not a delete. Some deliveries are never going to become leads — a test call, a malformed
+ * body — and leaving them in the panel trains people to ignore a warning that is supposed to mean
+ * something. Discarding clears it from the panel and leaves everything else untouched: the delivery, its
+ * payload and its error are all still on the connector's Deliveries tab, and Retry there still works.
+ */
+r.post("/integrations/events/:eventId/dismiss", can("integrations", "update"), h(async (req, res) => {
+  const ev = await IntakeEvent.findOneAndUpdate(
+    { _id: req.params.eventId, ...tenant(req) },
+    { dismissedAt: new Date(), dismissedBy: req.auth!.name || req.auth!.userId },
+    { new: true }
+  ).lean<any>();
+  if (!ev) throw notFound();
+  res.locals.action = "Discard delivery";
+  res.locals.item = String(ev._id);
+  res.json({ ok: true });
+}));
+
+/** The same for everything currently in the panel. */
+r.post("/integrations/failures/dismiss-all", can("integrations", "update"), h(async (req, res) => {
+  const q = { ...tenant(req), status: { $in: ["failed", "dead"] }, dismissedAt: null };
+  const n = await IntakeEvent.countDocuments(q);
+  await IntakeEvent.updateMany(q, { dismissedAt: new Date(), dismissedBy: req.auth!.name || req.auth!.userId });
+  res.locals.action = "Discard stuck deliveries";
+  res.locals.item = `${n} delivery(ies)`;
+  res.json({ ok: true, discarded: n });
 }));
 
 r.post("/integrations/events/:eventId/retry", can("integrations", "update"), h(async (req, res) => {
@@ -787,7 +830,7 @@ r.post("/integrations/events/:eventId/retry", can("integrations", "update"), h(a
   if (!ev) throw notFound();
   const connector = await Connector.findById(ev.connectorId).lean();
   if (!connector) throw notFound("Connector deleted");
-  await IntakeEvent.updateOne({ _id: ev._id }, { status: "failed", attempts: Math.min(ev.attempts, INTAKE_MAX_ATTEMPTS - 1) });
+  await IntakeEvent.updateOne({ _id: ev._id }, { status: "failed", attempts: Math.min(ev.attempts, INTAKE_MAX_ATTEMPTS - 1), $unset: { dismissedAt: 1, dismissedBy: 1 } });
   res.locals.action = "Retry intake";
   res.json(await runEvent(connector, ev._id, ev.payload));
 }));

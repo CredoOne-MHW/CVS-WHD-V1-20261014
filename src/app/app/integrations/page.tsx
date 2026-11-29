@@ -99,6 +99,8 @@ const HAS_PULL = ["mcp", "tradeindia", "indiamart", "woocommerce", "web_prospect
 const HAS_SETTINGS = ["mcp", "tradeindia", "indiamart", "google_ads", "shopify", "woocommerce", "web_prospect"];
 /** Connectors whose leads arrive from a page this platform hosts, so the company can design that page. */
 const HAS_FORM = ["qr_campaign", "website_form"];
+/** Connectors that post arbitrary JSON, so the company decides what else is worth keeping on the lead. */
+const HAS_FIELDS = ["rest_api"];
 const PUSH_PLATFORMS = ["indiamart", "justdial", "sulekha", "shopify"]; // one self-authenticating Lead URL
 const blankCfg = (t: string) =>
   t === "mcp" ? { ...blankMcp } : t === "tradeindia" ? { ...blankTradeIndia } : t === "google_ads" ? { ...blankGoogleAds } : t === "shopify" ? { ...blankShopify } : t === "woocommerce" ? { ...blankWoo } : t === "web_prospect" ? { ...blankProspect, sources: { ...blankProspect.sources } } : undefined;
@@ -340,7 +342,7 @@ export default function Integrations() {
 }
 
 function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClose: () => void; onChanged: () => void; onReconnect: (c: any) => void }) {
-  const [tab, setTab] = useState<"setup" | "settings" | "form" | "mapping" | "deliveries">("setup");
+  const [tab, setTab] = useState<"setup" | "settings" | "form" | "fields" | "mapping" | "deliveries">("setup");
   const [pushUrl, setPushUrl] = useState<string | undefined>();
   const [platformKey, setPlatformKey] = useState("");
   const [running, setRunning] = useState(false);
@@ -364,14 +366,14 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
     setMap(c.fieldMap || {});
     setEvents(null);
     setLastRun(c.lastRun ? { ...c.lastRun, at: c.lastRunAt } : null);
-    setCfg(HAS_SETTINGS.includes(c.type) || HAS_FORM.includes(c.type) ? { ...(blankCfg(c.type) || {}), ...(c.config || {}) } : null);
+    setCfg(HAS_SETTINGS.includes(c.type) || HAS_FORM.includes(c.type) || HAS_FIELDS.includes(c.type) ? { ...(blankCfg(c.type) || {}), ...(c.config || {}) } : null);
     setNewSecret("");
     setRotating(false); // a half-pressed rotate must not carry over to another connector
     setPlatformKey("");
     setPushUrl(c.pushUrl);
   }, [c]);
   useEffect(() => {
-    if (c && tab === "deliveries") api(`/co/integrations/${c._id}/events`).then(setEvents);
+    if (c && (tab === "deliveries" || tab === "mapping" || tab === "fields")) api(`/co/integrations/${c._id}/events`).then(setEvents);
   }, [c, tab]);
   if (!c) return null;
 
@@ -387,10 +389,79 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
           { key: "setup", label: "Setup" },
           ...(HAS_SETTINGS.includes(c.type) ? [{ key: "settings" as const, label: "Settings" }] : []),
           ...(HAS_FORM.includes(c.type) ? [{ key: "form" as const, label: "Form" }] : []),
+          ...(HAS_FIELDS.includes(c.type) ? [{ key: "fields" as const, label: "Lead fields" }] : []),
           { key: "mapping" as const, label: "Field mapping" },
           { key: "deliveries" as const, label: "Deliveries" },
         ]}
       />
+      {tab === "fields" && HAS_FIELDS.includes(c.type) && (
+        <div className="space-y-4">
+          <p className="text-sm text-ink-500">
+            Anything beyond name, phone, WhatsApp, e-mail, address and comments. Declare it here and it is kept on the lead under the label you give it,
+            and shown when the lead is opened. <b>The Leads list keeps the columns it has</b> — this adds to what a lead holds, not to the table.
+          </p>
+          <div className="space-y-2">
+            {((cfg?.fields || []) as any[]).map((f: any, i: number) => (
+              <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                <Field label={i === 0 ? "Key in the payload" : ""}>
+                  <input
+                    className="input mono"
+                    list="seen-keys"
+                    placeholder="branch_code"
+                    value={f.key || ""}
+                    onChange={(e) => setCfg({ ...cfg, fields: (cfg.fields || []).map((x: any, n: number) => (n === i ? { ...x, key: e.target.value } : x)) })}
+                  />
+                </Field>
+                <Field label={i === 0 ? "Shown on the lead as" : ""}>
+                  <input
+                    className="input"
+                    placeholder="Branch"
+                    value={f.label || ""}
+                    onChange={(e) => setCfg({ ...cfg, fields: (cfg.fields || []).map((x: any, n: number) => (n === i ? { ...x, label: e.target.value } : x)) })}
+                  />
+                </Field>
+                <button
+                  type="button"
+                  aria-label="Remove field"
+                  className="self-end pb-2.5 text-ink-500 hover:text-red-600"
+                  onClick={() => setCfg({ ...cfg, fields: (cfg.fields || []).filter((_: any, n: number) => n !== i) })}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+          <datalist id="seen-keys">
+            {([...new Set((events?.items || []).flatMap((e: any) => e.unused || []))] as string[]).map((k) => (
+              <option key={k} value={k} />
+            ))}
+          </datalist>
+          <button
+            type="button"
+            onClick={() => setCfg({ ...cfg, fields: [...(cfg?.fields || []), { key: "", label: "" }] })}
+            className="flex items-center gap-1.5 rounded-xl border border-dashed border-ink-400/35 px-3 py-2 text-sm font-semibold text-ink-600 hover:border-hive-400 hover:text-hive-700"
+          >
+            <Plus className="h-4 w-4" /> Add a field
+          </button>
+          {perm.update && (
+            <div>
+              <Btn
+                onClick={async () => {
+                  try {
+                    await api(`/co/integrations/${c._id}`, { method: "PUT", body: { config: cfg } });
+                    toast("ok", "Saved — the next delivery keeps these");
+                    onChanged();
+                  } catch (e: any) {
+                    toast("err", e.message);
+                  }
+                }}
+              >
+                Save fields
+              </Btn>
+            </div>
+          )}
+        </div>
+      )}
       {tab === "form" && HAS_FORM.includes(c.type) && (
         <div className="space-y-4">
           <FormBuilder cfg={cfg} set={setCfg} />
@@ -601,10 +672,37 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
       {tab === "mapping" && (
         <div className="space-y-4">
           <p className="text-sm text-ink-500">Common names (name, full_name, phone, mobile, email, message, utm_campaign…) map automatically. Override only when your payload uses different keys — dot paths like data.mobile work.</p>
+          {(() => {
+            /*
+             * The keys recent deliveries carried that nothing used.
+             *
+             * Mapping used to mean knowing what the sender calls its fields and typing it from memory. The
+             * deliveries already record this, so the names are offered instead. An empty list means every
+             * key that arrived was understood.
+             */
+            const seen = [...new Set((events?.items || []).flatMap((e: any) => e.unused || []))] as string[];
+            if (!seen.length) return null;
+            return (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                <p className="font-semibold">Arrived in recent deliveries and was not used</p>
+                <p className="mt-0.5 text-xs text-amber-800/90">These reached the endpoint and went nowhere — nothing on the lead takes them. Put one in a box below to send it to that field.</p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {seen.slice(0, 20).map((k) => (
+                    <code key={k} className="mono rounded-md border border-amber-300/70 bg-white/70 px-1.5 py-0.5 text-[11.5px]">{k}</code>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+          <datalist id="seen-keys">
+            {([...new Set((events?.items || []).flatMap((e: any) => e.unused || []))] as string[]).map((k) => (
+              <option key={k} value={k} />
+            ))}
+          </datalist>
           <div className="grid gap-3 sm:grid-cols-2">
-            {["name", "phone", "whatsapp", "email", "address", "comments", "campaign", "medium", "referral"].map((k) => (
-              <Field key={k} label={k}>
-                <input className="input mono" placeholder="auto" value={map[k] || ""} onChange={(e) => setMap({ ...map, [k]: e.target.value })} />
+            {["name", "companyName", "phone", "whatsapp", "email", "address", "comments", "campaign", "medium", "referral"].map((k) => (
+              <Field key={k} label={k === "companyName" ? "company name" : k}>
+                <input className="input mono" list="seen-keys" placeholder="auto" value={map[k] || ""} onChange={(e) => setMap({ ...map, [k]: e.target.value })} />
               </Field>
             ))}
           </div>
@@ -631,7 +729,7 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
             <table className="w-full min-w-[640px]">
               <thead>
                 <tr>
-                  {["Received", "Idempotency key", "Status", "Attempts", "Error", ""].map((h) => (
+                  {["Received", "Idempotency key", "Status", "Not used", "Attempts", "Error", ""].map((h) => (
                     <th key={h} className="th">
                       {h}
                     </th>
@@ -645,6 +743,16 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
                     <td className="td mono max-w-[160px] truncate">{e.idemKey}</td>
                     <td className="td">
                       <Badge color={e.status === "created" ? "green" : e.status === "merged" ? "blue" : e.status === "processing" ? "gray" : "red"}>{e.status}</Badge>
+                    </td>
+                    <td className="td max-w-[220px]" title={(e.unused || []).join(", ")}>
+                      {e.unused?.length ? (
+                        <span className="mono text-[11.5px] text-amber-800">
+                          {e.unused.slice(0, 3).join(", ")}
+                          {e.unused.length > 3 ? " +" + (e.unused.length - 3) : ""}
+                        </span>
+                      ) : (
+                        <span className="text-ink-400">—</span>
+                      )}
                     </td>
                     <td className="td tabular-nums">{e.attempts}</td>
                     <td className="td max-w-[200px] truncate text-red-700" title={e.error}>
@@ -1016,6 +1124,7 @@ function StuckDeliveries({ perm }: { perm: { update: boolean } }) {
   const [d, setD] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [confirmAll, setConfirmAll] = useState(false);
   const toast = useToast();
   const load = () => api("/co/integrations/failures?limit=20").then(setD).catch(() => setD(null));
   useEffect(() => {
@@ -1034,7 +1143,7 @@ function StuckDeliveries({ perm }: { perm: { update: boolean } }) {
           </b>
           {failed > 0 && <span> · {failed} retrying automatically</span>}
           {dead > 0 && <span> · {dead} need{dead === 1 ? "s" : ""} a retry here</span>}
-          <span className="block text-xs text-amber-800/80">Nothing is lost — each one keeps its original payload.</span>
+          <span className="block text-xs text-amber-800/80">Nothing is lost — each one keeps its original payload. Discarding only clears it from here.</span>
         </p>
         <button className="btn-ghost text-amber-900" onClick={() => setOpen(!open)}>
           {open ? "Hide" : "Show"}
@@ -1057,6 +1166,25 @@ function StuckDeliveries({ perm }: { perm: { update: boolean } }) {
             }}
           >
             <RotateCw className="h-4 w-4" /> Retry all
+          </Btn>
+        )}
+        {perm.update && (
+          /* two taps, because it clears the whole panel at once and there is no undo button for it */
+          <Btn
+            variant="secondary"
+            onClick={async () => {
+              if (!confirmAll) return setConfirmAll(true);
+              try {
+                const r = await api("/co/integrations/failures/dismiss-all", { method: "POST" });
+                toast("ok", `${r.discarded} discarded — all still on their Deliveries tabs`);
+                setConfirmAll(false);
+                load();
+              } catch (e: any) {
+                toast("err", e.message);
+              }
+            }}
+          >
+            {confirmAll ? "Tap again to discard all" : "Discard all"}
           </Btn>
         )}
       </div>
@@ -1084,6 +1212,23 @@ function StuckDeliveries({ perm }: { perm: { update: boolean } }) {
                   }}
                 >
                   Retry
+                </button>
+              )}
+              {perm.update && (
+                <button
+                  className="btn-ghost text-amber-900/70 hover:text-amber-900"
+                  title="Clear this from the panel. The delivery and its payload stay on the connector's Deliveries tab."
+                  onClick={async () => {
+                    try {
+                      await api(`/co/integrations/events/${e._id}/dismiss`, { method: "POST" });
+                      toast("ok", "Discarded — still on the Deliveries tab if you want it back");
+                      load();
+                    } catch (err: any) {
+                      toast("err", err.message);
+                    }
+                  }}
+                >
+                  Discard
                 </button>
               )}
             </li>

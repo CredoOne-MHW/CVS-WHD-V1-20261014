@@ -326,6 +326,30 @@ function LeadsInner() {
                   <p className="mt-2">Collected from a public post — no opt-in. Reply where they posted, and get their consent before sending WhatsApp messages.</p>
                 </div>
               )}
+              {/*
+                * Everything this lead carries beyond the standard columns.
+                *
+                * These have been stored since custom fields existed — from a form's own questions, and now
+                * from fields declared on a REST connector — and were shown nowhere. A value collected and
+                * never displayed is the same as a value never collected.
+                *
+                * The Leads table keeps its columns: this belongs to the lead, not to the list.
+                */}
+              {!!edit.customFields && Object.keys(edit.customFields).length > 0 && (
+                <div>
+                  <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink-500">Also collected</p>
+                  <dl className="grid gap-x-4 gap-y-1.5 rounded-xl border border-ink-400/15 bg-white p-3 text-sm sm:grid-cols-2">
+                    {Object.entries(edit.customFields as Record<string, any>)
+                      .filter(([, v]) => v != null && String(v).trim() !== "")
+                      .map(([k, v]) => (
+                        <div key={k} className="min-w-0">
+                          <dt className="text-xs font-semibold text-ink-500">{k}</dt>
+                          <dd className="break-words text-ink-900">{String(v)}</dd>
+                        </div>
+                      ))}
+                  </dl>
+                </div>
+              )}
               <div>
                 <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink-500">Attribution history</p>
                 <ol className="space-y-2">
