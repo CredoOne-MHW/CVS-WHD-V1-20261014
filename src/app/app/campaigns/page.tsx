@@ -385,6 +385,108 @@ const EXAMPLE_VARIABLES = [
 ];
 
 /**
+ * Choose the voice agent by name and version, the way Sarvam's own console does.
+ *
+ * The call needs `app_id` and `app_version`. Those are what a machine uses; in Sarvam you pick "Visakha"
+ * and "v10". Asking somebody to transcribe `Conversatio-000a81e0-f073` into a text box is asking for a
+ * wrong character that shows up later as an HTTP 422 on a different screen.
+ *
+ * **The two text fields stay.** The list needs the organisation, workspace and key saved first and a
+ * reachable network; when either is missing, typing the ids is the way through, and removing that would
+ * trade one dead end for another. Picking from the list fills exactly those two fields, so there is one
+ * source of truth and no hidden state.
+ */
+function AgentPicker({ c, a, off, set }: any) {
+  const [items, setItems] = useState<any[] | null>(null);
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const r = await api(`/co/campaigns/${c._id}/sarvam/agents`);
+      setItems(r.items || []);
+      if (!r.items?.length) setErr("This workspace has no deployed agents.");
+    } catch (e: any) {
+      setItems(null);
+      setErr(String(e?.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /* one app with three versions comes back as three records; the name is what a person recognises */
+  const byName = new Map<string, any[]>();
+  for (const d of items || []) byName.set(d.name, [...(byName.get(d.name) || []), d]);
+  const chosen = (items || []).find((d) => d.appId === a.appId);
+  const versions = chosen ? byName.get(chosen.name) || [] : [];
+
+  return (
+    <Field
+      label="Select agent"
+      hint="Pick the agent and version, as in your Sarvam console. This fills in the app id and version below; you can still type them by hand."
+    >
+      {!items && (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className="btn-secondary" disabled={off || busy || !c._id} onClick={load}>
+            {busy ? "Loading…" : "Load agents from Sarvam"}
+          </button>
+          <span className="text-xs text-ink-500">
+            {c._id ? "Needs the organisation id, workspace id and API key saved first." : "Save the campaign first, then the agents can be listed."}
+          </span>
+        </div>
+      )}
+      {!!items?.length && (
+        <div className="flex flex-wrap gap-2">
+          <select
+            className="input w-auto min-w-[220px]"
+            value={chosen?.name || ""}
+            disabled={off}
+            onChange={(e) => {
+              const first = (byName.get(e.target.value) || []).slice().sort((x, y) => y.appVersion - x.appVersion)[0];
+              if (first) set({ appId: first.appId, appVersion: first.appVersion });
+            }}
+          >
+            <option value="">Select an agent…</option>
+            {[...byName.keys()].map((n) => (
+              <option key={n} value={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <select
+            className="input w-auto"
+            value={String(a.appVersion ?? "")}
+            disabled={off || !chosen}
+            onChange={(e) => set({ appVersion: Number(e.target.value) })}
+          >
+            {versions
+              .slice()
+              .sort((x, y) => y.appVersion - x.appVersion)
+              .map((d) => (
+                <option key={d.deploymentId} value={d.appVersion}>
+                  v{d.appVersion}
+                  {d.status && d.status !== "active" ? ` · ${d.status}` : ""}
+                </option>
+              ))}
+          </select>
+          <button type="button" className="btn-ghost" disabled={off || busy} onClick={load}>
+            Refresh
+          </button>
+          {!!chosen?.phoneNumbers?.length && !a.agentPhoneNumber && !off && (
+            <button type="button" className="btn-ghost" onClick={() => set({ agentPhoneNumber: chosen.phoneNumbers[0] })}>
+              Use {chosen.phoneNumbers[0]} as the agent number
+            </button>
+          )}
+        </div>
+      )}
+      {!!err && <p className="mt-2 whitespace-pre-wrap break-words text-xs leading-snug text-red-700">{err}</p>}
+    </Field>
+  );
+}
+
+/**
  * The agent variables this campaign sends.
  *
  * **These are not optional extras — a name the app has not declared fails the entire call** with HTTP 422,
@@ -482,6 +584,9 @@ function PhoneFields({ c, setC, live, perm }: any) {
             <Field label="Agent phone number" required hint="The number the call comes from">
               <input className="input mono" value={a.agentPhoneNumber || ""} disabled={off} onChange={(e) => set({ agentPhoneNumber: e.target.value })} placeholder="+918064265252" />
             </Field>
+            <div className="sm:col-span-2">
+              <AgentPicker c={c} a={a} off={off} set={set} />
+            </div>
             <Field label="App id" required>
               <input className="input mono" value={a.appId || ""} disabled={off} onChange={(e) => set({ appId: e.target.value })} placeholder="Conversatio-000a81e0-f073" />
             </Field>
