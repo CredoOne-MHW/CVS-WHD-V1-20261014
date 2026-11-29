@@ -1,3 +1,4 @@
+import { scoreWithReasons, normaliseAsk, EMPTY_ASK, type BusinessAsk } from "@shared/scoring";
 import { normalise as normaliseForm, visible as visibleFields, CORE_KEYS as CORE_FORM_KEYS } from "@shared/formspec";
 import { Lead, IntakeEvent, Connector, Company } from "../models";
 import { normalizePhone, LEAD_STATUSES } from "../../shared/constants";
@@ -466,17 +467,34 @@ function googleAdsLead(connector: any, p: any) {
   return { leads: [applyMap(out, p, connector.fieldMap || {})], naturalId: p?.lead_id ? `ga:${p.lead_id}` : undefined };
 }
 
-function scoreLead(l: any) {
-  let s = 0;
-  if (l.phone || l.whatsapp) s += 30;
-  if (l.email) s += 10;
-  if (l.name && l.name !== "NA") s += 10;
-  if (l.comments && l.comments.length > 15) s += 15;
-  if (l.consent?.whatsapp) s += 10;
-  if (["google_ads", "facebook", "instagram", "partner", "referral"].includes(l.source)) s += 10;
-  const idx = LEAD_STATUSES.indexOf(l.status);
-  if (idx >= 2 && idx <= 7 && l.status !== "Not Interested") s += idx * 3;
-  return Math.min(100, s);
+/**
+ * The company's Business Ask, remembered for a minute.
+ *
+ * Scoring happens on every lead that arrives, and these terms change about twice a year. Reading the
+ * company document each time would add a query to the hottest path in the platform for an answer that is
+ * almost always the same one.
+ */
+const askCache = new Map<string, { at: number; ask: BusinessAsk }>();
+export const forgetAsk = (companyId: string) => askCache.delete(String(companyId));
+
+async function askOf(companyId: string): Promise<BusinessAsk> {
+  const key = String(companyId);
+  const hit = askCache.get(key);
+  if (hit && Date.now() - hit.at < 60_000) return hit.ask;
+  const c = await Company.findById(key).select("businessAsk").lean<any>();
+  const ask = normaliseAsk(c?.businessAsk);
+  askCache.set(key, { at: Date.now(), ask });
+  return ask;
+}
+
+/**
+ * The score, and the reasons for it.
+ *
+ * With no Business Ask configured this returns exactly the number the old function returned, because the
+ * fit half contributes nothing — so no existing lead changes until a company says what it is looking for.
+ */
+function scoreLead(l: any, ask: BusinessAsk = EMPTY_ASK) {
+  return scoreWithReasons(l, LEAD_STATUSES.indexOf(l.status), ask);
 }
 
 /**
@@ -524,7 +542,9 @@ export async function upsertLead(companyId: string, input: LeadInput, ctx: { con
     // never downgrade consent the person already gave (e.g. a public-web touch on an opted-in customer)
     const downgrade = input.consent && ((existing.consent?.whatsapp && input.consent.whatsapp === false) || (existing.consent?.email && input.consent.email === false));
     if (input.consent && !downgrade) existing.consent = { ...existing.consent, ...input.consent, capturedAt: new Date() };
-    existing.score = scoreLead(existing);
+    const scored = scoreLead(existing, await askOf(String(companyId)));
+    existing.score = scored.score;
+    existing.scoreReasons = scored.reasons;
     await existing.save();
     return { lead: existing, created: false };
   }
@@ -550,7 +570,9 @@ export async function upsertLead(companyId: string, input: LeadInput, ctx: { con
     customFields: input.customFields,
     remarks: [{ by: ctx.by || "system", text: `Lead captured via ${touch.source}`, statusTo: status }],
   };
-  doc.score = scoreLead(doc);
+  const scoredNew = scoreLead(doc, await askOf(String(companyId)));
+  doc.score = scoredNew.score;
+  doc.scoreReasons = scoredNew.reasons;
   const lead = await Lead.create(doc);
 
   if (ctx.notify !== false && whatsapp) {

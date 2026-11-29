@@ -60,9 +60,78 @@ async function sendWhatsApp(campaign: any, hook: any, rec: any, company: any, me
   return { ok, error: ok ? undefined : results.map((r: any) => r.detail || r.error).filter(Boolean).join("; ") || "The webhook refused it" };
 }
 
+/**
+ * Sarvam's outbound call request.
+ *
+ * Built to the shape their API documents rather than left as a free-form body, because every field here
+ * is one somebody would otherwise have to hand-write per campaign and get wrong once.
+ *
+ * `agent_variables` carries what the agent needs to know before it speaks. The empty ones are sent as
+ * empty strings on purpose: they are the variables the agent fills in *during* the call and hands back
+ * through the webhook, and Sarvam expects the keys to exist.
+ *
+ * `webhook_config.url` is where the result comes back. Pointed at this company's own REST connector it
+ * closes the loop — the call happens, and what the agent collected arrives as a lead with the campaign's
+ * own id attached.
+ */
+function sarvamRequest(campaign: any, rec: any) {
+  const a = campaign.api || {};
+  const url = `https://apps.sarvam.ai/api/outbounds/v1/orgs/${encodeURIComponent(a.orgId)}/workspaces/${encodeURIComponent(a.workspaceId)}/outbounds`;
+  const body: any = {
+    app_config: {
+      app_id: a.appId,
+      app_version: Number(a.appVersion) || 1,
+      app_type: a.appType || "agent",
+      connection_config: { connection_id: a.connectionId, agent_phone_number: a.agentPhoneNumber },
+      agent_variables: {
+        Call_transcript: "",
+        apikey: "",
+        call_length: "",
+        call_start: "",
+        call_transcript: "",
+        callback_outcome: "",
+        caller_phone: rec.phone,
+        lead_name: rec.name || "",
+        lead_requirement: a.context || "",
+        summary: "",
+        user_name: rec.name || "",
+      },
+    },
+    user_config: { user_phone_number: `+91${rec.phone}` },
+  };
+  if (a.initialBotMessage || a.initialStateName)
+    body.app_config.app_overrides = {
+      ...(a.initialBotMessage ? { initial_bot_message: String(a.initialBotMessage).replace(/\{\{\s*name\s*\}\}/gi, rec.name || "") } : {}),
+      ...(a.initialStateName ? { initial_state_name: a.initialStateName } : {}),
+    };
+  if (a.webhookUrl) body.webhook_config = { url: a.webhookUrl, metadata: { lead_id: String(rec._id), campaign_id: String(campaign._id) } };
+  return { url, body };
+}
+
 /** One phone recipient: a single request to the company's own voice API. */
 async function sendPhone(campaign: any, rec: any) {
   const a = campaign.api || {};
+
+  if (a.provider === "sarvam") {
+    const key = decrypt(a.keyEnc);
+    if (!a.orgId || !a.workspaceId) return { ok: false, error: "The Sarvam organisation and workspace ids are missing" };
+    if (!a.appId || !a.connectionId || !a.agentPhoneNumber) return { ok: false, error: "The Sarvam app id, connection id or agent number is missing" };
+    if (!key) return { ok: false, error: "The Sarvam API key is missing" };
+    const { url, body } = sarvamRequest(campaign, rec);
+    try {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-API-Key": key },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (r.ok) return { ok: true };
+      return { ok: false, error: `HTTP ${r.status} · ${(await r.text().catch(() => "")).slice(0, 300)}` };
+    } catch (e: any) {
+      return { ok: false, error: e?.name === "TimeoutError" ? "Sarvam did not answer within 20 seconds" : String(e?.message || e).slice(0, 200) };
+    }
+  }
+
   if (!a.url) return { ok: false, error: "No API address is set on this campaign" };
   const key = decrypt(a.keyEnc);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
