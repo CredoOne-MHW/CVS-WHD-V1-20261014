@@ -51,6 +51,18 @@ function cleanPayload(o: any) {
 }
 
 async function receive(req: any, res: any, c: any, body: any) {
+  /*
+   * A body that is not a JSON object cannot become a lead, and must be refused here.
+   *
+   * It used to be accepted. The delivery was stored with nothing in it, processing read `payload.lead_id`
+   * off undefined, and the delivery failed with "Cannot read properties of undefined (reading 'lead_id')"
+   * — then retried on that same empty body seven more times before stopping. The sender, meanwhile, got a
+   * 200 and had no idea. A request with no usable body is the sender's mistake and it should be told so
+   * on the spot.
+   */
+  if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length)
+    throw new HttpError(400, "Send a JSON object as the body, with Content-Type: application/json. Nothing was received, so there is nothing to make a lead from.");
+
   const idem = (req.headers["idempotency-key"] || req.headers["x-idempotency-key"]) as string | undefined;
   const result: any = await processIntake(c, body, idem);
   // Platforms that retry on non-200 (and may switch the integration off) always get 200 — our own retry queue
