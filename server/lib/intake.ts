@@ -93,6 +93,57 @@ export function unusedKeys(raw: any, fieldMap: Record<string, string> = {}, decl
   return out;
 }
 
+/** How much of one field is worth keeping on a lead. A transcript is long; a lead document should not be. */
+const FIELD_MAX = 20_000;
+
+/**
+ * Turns whatever arrived into something readable on a lead.
+ *
+ * Written because the first version kept scalars and skipped anything else with `typeof v !== "object"`.
+ * That quietly threw away exactly the field most worth having from a voice call — the transcript, which
+ * arrives as a list of turns. It was declared, it was collected, and it was dropped.
+ *
+ * A list of turns becomes the conversation. A list of anything else becomes lines. An object becomes its
+ * own fields, one per line. Nothing is JSON on screen unless there is genuinely no better reading of it.
+ */
+export function readableValue(v: any): string | undefined {
+  if (v == null || v === "") return undefined;
+  if (typeof v === "string") return v.trim().slice(0, FIELD_MAX) || undefined;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+
+  if (Array.isArray(v)) {
+    const lines = v.map((row) => {
+      if (row == null) return "";
+      if (typeof row !== "object") return String(row);
+      /* a turn in a conversation: whoever said it, and what they said */
+      const who = row.role ?? row.speaker ?? row.from ?? row.author;
+      const said = row.en_text ?? row.text ?? row.message ?? row.content ?? row.transcript ?? row.value;
+      if (who != null && said != null) return `${String(who).trim()}: ${String(said).trim()}`;
+      if (said != null) return String(said).trim();
+      return Object.entries(row).map(([k, x]) => `${k}: ${x}`).join(", ");
+    });
+    return lines.filter(Boolean).join("\n").slice(0, FIELD_MAX) || undefined;
+  }
+
+  if (typeof v === "object") {
+    const lines = Object.entries(v)
+      .filter(([, x]) => x != null && x !== "")
+      .map(([k, x]) => `${k}: ${typeof x === "object" ? JSON.stringify(x) : x}`);
+    return lines.join("\n").slice(0, FIELD_MAX) || undefined;
+  }
+  return undefined;
+}
+
+/** The declared key, matched as written and then ignoring case, because `Call_transcript` is easy to mistype. */
+const pick = (payload: any, key: string) => {
+  const direct = get(payload, key) ?? payload?.[key];
+  if (direct != null && direct !== "") return direct;
+  if (!payload || typeof payload !== "object") return undefined;
+  const want = String(key).toLowerCase();
+  const hit = Object.keys(payload).find((k) => k.toLowerCase() === want);
+  return hit ? payload[hit] : undefined;
+};
+
 const get = (o: any, path: string) => path.split(".").reduce((v, k) => (v == null ? undefined : v[k]), o);
 /** lower-cased, spaces and dashes to underscores — how every key is compared. */
 const norm = (k: string) => k.toLowerCase().replace(/[\s\-]+/g, "_");
@@ -317,8 +368,8 @@ export async function adapt(connector: any, payload: any): Promise<{ leads: Lead
        * Same rule as there: only declared keys, so the payload cannot invent fields on a lead.
        */
       for (const f of (connector.config?.fields || []) as { key: string; label: string }[]) {
-        const v = get(payload, f.key) ?? payload?.[f.key];
-        if (v != null && v !== "" && typeof v !== "object") lead.customFields = { ...(lead.customFields || {}), [f.label || f.key]: String(v).trim() };
+        const v = readableValue(pick(payload, f.key));
+        if (v !== undefined) lead.customFields = { ...(lead.customFields || {}), [f.label || f.key]: v };
       }
 
       const spec = connector.config?.form;
@@ -454,6 +505,22 @@ export async function upsertLead(companyId: string, input: LeadInput, ctx: { con
       if ((!existing[f] || existing[f] === "NA") && val && val !== "NA") existing[f] = val; // "NA" = not known yet
     }
     if (input.comments) existing.comments = [existing.comments, `[${new Date().toLocaleDateString("en-IN")} · ${touch.source}] ${input.comments}`].filter(Boolean).join("\n");
+    /*
+     * Custom fields, which a merge used to discard outright.
+     *
+     * The merge above fills the lead's own columns and leaves alone anything that already has a value,
+     * because a person may have corrected it by hand. Custom fields were simply not mentioned here at
+     * all, so a declared field reached a lead only if that call happened to be the first — and a repeat
+     * caller's summary, duration and transcript went nowhere, with the delivery recorded as a success.
+     *
+     * They are written rather than only filled in, because each one describes **this** call: the summary
+     * and transcript of the conversation that just happened are what belongs on the lead. Nothing is
+     * lost — every delivery keeps its whole payload for 90 days on the Deliveries tab.
+     */
+    if (input.customFields && Object.keys(input.customFields).length) {
+      existing.customFields = { ...(existing.customFields || {}), ...input.customFields };
+      existing.markModified("customFields"); // a Mixed field is not watched for changes
+    }
     // never downgrade consent the person already gave (e.g. a public-web touch on an opted-in customer)
     const downgrade = input.consent && ((existing.consent?.whatsapp && input.consent.whatsapp === false) || (existing.consent?.email && input.consent.email === false));
     if (input.consent && !downgrade) existing.consent = { ...existing.consent, ...input.consent, capturedAt: new Date() };

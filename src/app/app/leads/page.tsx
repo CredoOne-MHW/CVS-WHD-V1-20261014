@@ -338,14 +338,11 @@ function LeadsInner() {
               {!!edit.customFields && Object.keys(edit.customFields).length > 0 && (
                 <div>
                   <p className="mb-2 text-xs font-bold uppercase tracking-wider text-ink-500">Also collected</p>
-                  <dl className="grid gap-x-4 gap-y-1.5 rounded-xl border border-ink-400/15 bg-white p-3 text-sm sm:grid-cols-2">
+                  <dl className="grid gap-x-4 gap-y-2.5 rounded-xl border border-ink-400/15 bg-white p-3 text-sm sm:grid-cols-2">
                     {Object.entries(edit.customFields as Record<string, any>)
                       .filter(([, v]) => v != null && String(v).trim() !== "")
                       .map(([k, v]) => (
-                        <div key={k} className="min-w-0">
-                          <dt className="text-xs font-semibold text-ink-500">{k}</dt>
-                          <dd className="break-words text-ink-900">{String(v)}</dd>
-                        </div>
+                        <CustomField key={k} label={k} value={String(v)} />
                       ))}
                   </dl>
                 </div>
@@ -741,5 +738,32 @@ export default function Leads() {
     <Suspense>
       <LeadsInner />
     </Suspense>
+  );
+}
+
+
+/**
+ * One custom field on a lead.
+ *
+ * These are not all one shape. "Call Duration" is a number; a transcript is a conversation of twenty
+ * turns. Rendering both as a single wrapped line made the long one unreadable and pushed everything else
+ * off the screen, so anything with more than one line keeps its line breaks and starts collapsed with a
+ * way to open it.
+ */
+function CustomField({ label, value }: { label: string; value: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = value.split("\n");
+  const long = lines.length > 3 || value.length > 240;
+
+  return (
+    <div className={`min-w-0 ${long ? "sm:col-span-2" : ""}`}>
+      <dt className="text-xs font-semibold text-ink-500">{label}</dt>
+      <dd className={`whitespace-pre-wrap break-words text-ink-900 ${long && !open ? "line-clamp-3" : ""}`}>{value}</dd>
+      {long && (
+        <button type="button" className="mt-0.5 text-xs font-semibold text-hive-700 hover:underline" onClick={() => setOpen(!open)}>
+          {open ? "Show less" : `Show all ${lines.length > 1 ? `${lines.length} lines` : "of it"}`}
+        </button>
+      )}
+    </div>
   );
 }
