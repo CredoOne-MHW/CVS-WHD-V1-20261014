@@ -831,6 +831,19 @@ const CampaignSchema = new Schema(
       agentPhoneNumber: String,
       initialBotMessage: String,
       initialStateName: String,
+      /**
+       * The agent variables to send, as the app defines them.
+       *
+       * **Every Sarvam app declares its own variables, and sending one it has not declared fails the whole
+       * call.** v1.20.0 hardcoded the eleven names from the example request in Sarvam's documentation,
+       * which is a template rather than a list of what exists; app `Conversatio-…` declares three of them
+       * and answered HTTP 422 naming the other eight. There is no documented endpoint that returns an
+       * app's variables, so they cannot be discovered — they have to be configured.
+       *
+       * `value` may contain {{name}}, {{phone}} and {{context}}, substituted per recipient. A variable the
+       * agent fills in during the call is listed with an empty value, which is what Sarvam expects.
+       */
+      agentVariables: [{ _id: false, name: String, value: String }],
       webhookUrl: String,
       url: String,
       method: { type: String, enum: ["POST", "PUT", "GET"], default: "POST" },

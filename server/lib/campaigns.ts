@@ -66,14 +66,53 @@ async function sendWhatsApp(campaign: any, hook: any, rec: any, company: any, me
  * Built to the shape their API documents rather than left as a free-form body, because every field here
  * is one somebody would otherwise have to hand-write per campaign and get wrong once.
  *
- * `agent_variables` carries what the agent needs to know before it speaks. The empty ones are sent as
- * empty strings on purpose: they are the variables the agent fills in *during* the call and hands back
- * through the webhook, and Sarvam expects the keys to exist.
+ * `agent_variables` carries what the agent needs to know before it speaks, and **the names must be the
+ * ones the app itself declares**. v1.20.0 hardcoded the eleven in Sarvam's example request; that example
+ * is a template, not an inventory, and an app that declares three of them rejects the call outright with
+ * HTTP 422. There is no documented way to ask Sarvam what an app declares, so the list is configured on
+ * the campaign and this builds the request from it. Variables the agent fills in *during* the call are
+ * configured with an empty value, which is what Sarvam expects.
  *
  * `webhook_config.url` is where the result comes back. Pointed at this company's own REST connector it
  * closes the loop — the call happens, and what the agent collected arrives as a lead with the campaign's
  * own id attached.
  */
+/**
+ * The variables Sarvam's example request lists.
+ *
+ * Kept only as what the editor offers on a campaign that has never been configured, so the names are in
+ * front of the person rather than in documentation. **It is not a default that gets sent** — an
+ * unconfigured Sarvam campaign sends no variables at all, because sending a name the app does not declare
+ * fails the entire call, while sending none is accepted.
+ */
+export const SARVAM_EXAMPLE_VARIABLES = [
+  { name: "caller_phone", value: "{{phone}}" },
+  { name: "lead_name", value: "{{name}}" },
+  { name: "user_name", value: "{{name}}" },
+  { name: "lead_requirement", value: "{{context}}" },
+  { name: "summary", value: "" },
+  { name: "call_start", value: "" },
+  { name: "call_length", value: "" },
+  { name: "call_transcript", value: "" },
+  { name: "Call_transcript", value: "" },
+  { name: "callback_outcome", value: "" },
+  { name: "apikey", value: "" },
+];
+
+/** Substitute per recipient. An unknown token is left as written rather than silently blanked. */
+export function agentVariables(a: any, rec: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const v of (a.agentVariables || []) as any[]) {
+    const name = String(v?.name || "").trim();
+    if (!name) continue;
+    out[name] = String(v?.value ?? "")
+      .replace(/\{\{\s*name\s*\}\}/gi, rec.name || "")
+      .replace(/\{\{\s*phone\s*\}\}/gi, rec.phone || "")
+      .replace(/\{\{\s*context\s*\}\}/gi, a.context || "");
+  }
+  return out;
+}
+
 function sarvamRequest(campaign: any, rec: any) {
   const a = campaign.api || {};
   const url = `https://apps.sarvam.ai/api/outbounds/v1/orgs/${encodeURIComponent(a.orgId)}/workspaces/${encodeURIComponent(a.workspaceId)}/outbounds`;
@@ -83,19 +122,7 @@ function sarvamRequest(campaign: any, rec: any) {
       app_version: Number(a.appVersion) || 1,
       app_type: a.appType || "agent",
       connection_config: { connection_id: a.connectionId, agent_phone_number: a.agentPhoneNumber },
-      agent_variables: {
-        Call_transcript: "",
-        apikey: "",
-        call_length: "",
-        call_start: "",
-        call_transcript: "",
-        callback_outcome: "",
-        caller_phone: rec.phone,
-        lead_name: rec.name || "",
-        lead_requirement: a.context || "",
-        summary: "",
-        user_name: rec.name || "",
-      },
+      agent_variables: agentVariables(a, rec),
     },
     user_config: { user_phone_number: `+91${rec.phone}` },
   };
@@ -121,7 +148,7 @@ function sarvamRequest(campaign: any, rec: any) {
  * not save", "the key has a stray character" and "the key is for another workspace" — and comparing it
  * against the console needs no more than that. The key itself is never written anywhere.
  */
-function sarvamError(status: number, body: string, a: any, key: string) {
+export function sarvamError(status: number, body: string, a: any, key: string) {
   const said = (body || "").trim().slice(0, 400);
   const fingerprint = `the key saved here is ${key.length} characters ending ${key.slice(-4)}`;
   if (status === 401 || status === 403)
@@ -135,8 +162,21 @@ function sarvamError(status: number, body: string, a: any, key: string) {
       .join(" ");
   if (status === 404)
     return `Sarvam has no such organisation or workspace (HTTP 404) — check the organisation id ${a.orgId || "(not set)"} and workspace id ${a.workspaceId || "(not set)"}.${said ? ` It said: ${said}` : ""}`;
-  if (status === 422)
-    return `Sarvam rejected the request's contents (HTTP 422) — usually the app id, app version or connection id.${said ? ` It said: ${said}` : ""}`;
+  if (status === 422) {
+    /**
+     * Sarvam names the offending variables inside a Python set literal in a nested `details` string:
+     *   "Agent variables '{'summary', 'lead_name'}' not found in agent variables of app 'Conversatio-…'"
+     * That sentence is the answer, so it is lifted out and turned into the instruction it implies rather
+     * than left for somebody to read out of a wall of JSON.
+     */
+    const m = said.match(/Agent variables\s*'?\{([^}]*)\}'?\s*not found/i);
+    if (m) {
+      const names = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
+      if (names.length)
+        return `Your Sarvam app does not have ${names.length === 1 ? "this agent variable" : "these agent variables"}: ${names.join(", ")}. Remove ${names.length === 1 ? "it" : "them"} under Agent variables on the Call tab — a name the app has not declared fails the whole call. Keep only the names the app itself defines.`;
+    }
+    return `Sarvam rejected the request's contents (HTTP 422) — usually an agent variable the app does not declare, or the app id, app version or connection id.${said ? ` It said: ${said}` : ""}`;
+  }
   return `HTTP ${status}${said ? ` · ${said}` : ""}`;
 }
 
