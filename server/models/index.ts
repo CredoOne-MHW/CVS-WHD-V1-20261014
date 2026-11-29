@@ -442,6 +442,11 @@ const IntakeEventSchema = new Schema(
     leadId: ObjectId,
     error: String,
     payload: Mixed,
+    /** keys the sender posted that did not reach the lead — shown on the Deliveries tab */
+    unused: [String],
+    /** set when somebody decides a stuck delivery is not worth saving: it leaves the panel, the payload stays */
+    dismissedAt: Date,
+    dismissedBy: String,
   },
   ts
 );

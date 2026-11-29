@@ -39,14 +39,71 @@ const ALIASES: Record<keyof LeadInput | string, string[]> = {
   status: ["status"],
 };
 
+/**
+ * Keys the sender posted that did not reach the lead.
+ *
+ * `mapFields` keeps only what it recognises and drops the rest in silence. That is right for a webhook
+ * full of a platform's own bookkeeping, and badly wrong when somebody deliberately sent a field: the
+ * delivery is recorded as a success, the lead shows "NA" in that column, and nothing anywhere says the
+ * value arrived and was thrown away. The only way to find out was to open the payload and compare it
+ * against a list of aliases that is not published.
+ *
+ * So every delivery now records what it ignored, and the Deliveries tab shows it. Nested values are
+ * reported one level deep as `parent.child`, because that is exactly the dot path Field mapping takes —
+ * a sender that wraps everything in an object is the common case this is meant to catch.
+ *
+ * Reported in the sender's own spelling, not normalised, since that is what has to be typed back in.
+ */
+const META_KEYS = new Set([
+  "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid",
+  "consent", "whatsapp_consent", "consent_whatsapp", "consent_whatsapp_y_n", "consent_text",
+  "last_name", "_hp", "website_url_hp", "id", "lead_id", "submission_id", "key", "token", "status", "object", "entry",
+]);
+
+export function unusedKeys(raw: any, fieldMap: Record<string, string> = {}, declared: string[] = [], depth = 2): string[] {
+  const used = new Set<string>(META_KEYS);
+  /* keys the connector has been told to keep on the lead are used by definition */
+  for (const k of declared) if (k) used.add(norm(String(k).split(".")[0]));
+  for (const list of Object.values(ALIASES)) for (const a of list) used.add(a);
+  /* a mapping may point at a nested value, so the whole path counts as used, not just its first segment */
+  const usedPaths = new Set<string>();
+  for (const k of declared) if (k) usedPaths.add(norm(String(k)));
+  for (const path of Object.values(fieldMap)) {
+    if (!path) continue;
+    used.add(norm(String(path).split(".")[0]));
+    usedPaths.add(norm(String(path)));
+  }
+
+  const out: string[] = [];
+  const walk = (o: any, prefix: string, left: number) => {
+    if (!o || typeof o !== "object" || Array.isArray(o) || out.length >= 25) return;
+    for (const [k, v] of Object.entries(o)) {
+      if (v == null || v === "") continue;
+      const here = prefix ? `${prefix}.${k}` : k;
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        if (left > 1) walk(v, here, left - 1);
+        continue;
+      }
+      /* a nested key is judged on its own name: senders wrap their fields, they do not rename them */
+      if (used.has(norm(k)) || used.has(snake(k)) || usedPaths.has(norm(here))) continue;
+      if (out.length < 25) out.push(here);
+    }
+  };
+  walk(raw, "", depth);
+  return out;
+}
+
 const get = (o: any, path: string) => path.split(".").reduce((v, k) => (v == null ? undefined : v[k]), o);
+/** lower-cased, spaces and dashes to underscores — how every key is compared. */
+const norm = (k: string) => k.toLowerCase().replace(/[\s\-]+/g, "_");
+/** the same, after splitting camelCase: CustomerName → customer_name, LeadId → lead_id. */
+const snake = (k: string) => norm(k.replace(/([a-z0-9])([A-Z])/g, "$1_$2"));
+
 const flatKeys = (o: any) => {
   const out: Record<string, any> = {};
   for (const [k, v] of Object.entries(o || {})) {
-    out[k.toLowerCase().replace(/[\s\-]+/g, "_")] = v;
-    // camelCase / PascalCase too: CustomerName → customer_name, LeadId → lead_id (keeps the plain form above)
-    const snake = k.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toLowerCase().replace(/[\s\-]+/g, "_");
-    if (!(snake in out)) out[snake] = v;
+    out[norm(k)] = v;
+    if (!(snake(k) in out)) out[snake(k)] = v;
   }
   return out;
 };
@@ -255,6 +312,15 @@ export async function adapt(connector: any, payload: any): Promise<{ leads: Lead
        * Only the keys the saved form actually declares are carried over, so this cannot be used to push
        * arbitrary data onto a lead by posting extra keys.
        */
+      /*
+       * Fields declared on a REST connector, kept under their label exactly as a form's own fields are.
+       * Same rule as there: only declared keys, so the payload cannot invent fields on a lead.
+       */
+      for (const f of (connector.config?.fields || []) as { key: string; label: string }[]) {
+        const v = get(payload, f.key) ?? payload?.[f.key];
+        if (v != null && v !== "" && typeof v !== "object") lead.customFields = { ...(lead.customFields || {}), [f.label || f.key]: String(v).trim() };
+      }
+
       const spec = connector.config?.form;
       if (spec) {
         const extras: Record<string, any> = {};
@@ -265,7 +331,7 @@ export async function adapt(connector: any, payload: any): Promise<{ leads: Lead
         }
         if (Object.keys(extras).length) lead.customFields = { ...(lead.customFields || {}), ...extras };
       }
-      return { leads: [lead], naturalId: payload.lead_id || payload.id || payload.submission_id };
+      return { leads: [lead], naturalId: payload?.lead_id || payload?.id || payload?.submission_id };
     }
   }
 }
@@ -478,7 +544,7 @@ export async function runEvent(connector: any, eventId: any, payload: any, pre?:
       leadId = r.lead._id;
       created = created || r.created;
     }
-    ev.set({ status: created ? "created" : "merged", leadId, attempts: ev.attempts + 1, error: undefined });
+    ev.set({ status: created ? "created" : "merged", leadId, attempts: ev.attempts + 1, error: undefined, unused: unusedKeys(payload, connector.fieldMap, (connector.config?.fields || []).map((f: any) => f.key)) });
     await ev.save();
     await Connector.updateOne({ _id: connector._id }, { $inc: { "stats.received": 1, [`stats.${created ? "created" : "duplicates"}`]: 1 }, $set: { "stats.lastAt": new Date() } });
     return { ok: true, created, leadId };
