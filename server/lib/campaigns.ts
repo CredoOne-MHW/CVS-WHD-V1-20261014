@@ -113,6 +113,37 @@ export function agentVariables(a: any, rec: any): Record<string, string> {
   return out;
 }
 
+/**
+ * The agents (deployments) this workspace has, so one can be chosen rather than transcribed.
+ *
+ * In Sarvam's own console an agent is picked by name and version — "Visakha", "v10" — while this platform
+ * asked for `app_id` and `app_version` as free text, which is the same thing written in the form a machine
+ * uses. `Conversatio-000a81e0-f073` typed by hand is a wrong character nobody can see, and the symptom is
+ * an HTTP 422 three screens away.
+ *
+ * `GET /api/app-authoring/v1/orgs/{org}/workspaces/{ws}/deployments` returns a record per deployment with
+ * `app_id`, `app_version`, `name`, `status` and `phone_numbers`. One app with several versions appears as
+ * several records, which is why the caller groups them.
+ *
+ * The key never leaves the server: the page asks this platform, and this platform asks Sarvam.
+ */
+export async function sarvamAgents(a: any, key: string) {
+  const url = `https://apps.sarvam.ai/api/app-authoring/v1/orgs/${encodeURIComponent(a.orgId)}/workspaces/${encodeURIComponent(a.workspaceId)}/deployments?limit=100`;
+  const r = await fetch(url, { headers: { "X-API-Key": key }, signal: AbortSignal.timeout(20_000) });
+  if (!r.ok) throw new Error(sarvamError(r.status, await r.text().catch(() => ""), a, key));
+  const body: any = await r.json().catch(() => null);
+  const items = Array.isArray(body?.items) ? body.items : [];
+  return items.map((d: any) => ({
+    appId: d.app_id,
+    appVersion: Number(d.app_version),
+    name: d.name || d.app_id,
+    status: d.status || undefined,
+    deploymentId: d.deployment_id,
+    phoneNumbers: Array.isArray(d.phone_numbers) ? d.phone_numbers : [],
+    direction: d.channel_direction || undefined,
+  }));
+}
+
 function sarvamRequest(campaign: any, rec: any) {
   const a = campaign.api || {};
   const url = `https://apps.sarvam.ai/api/outbounds/v1/orgs/${encodeURIComponent(a.orgId)}/workspaces/${encodeURIComponent(a.workspaceId)}/outbounds`;

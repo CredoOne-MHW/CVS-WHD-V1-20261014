@@ -17,10 +17,10 @@ import { Campaign, CampaignRecipient, Company, Connector, Webhook } from "../../
 import { can, tenant } from "../../middleware/auth";
 import { h, badRequest, notFound, HttpError } from "../../lib/http";
 const me = (req: any) => ({ id: String(req.auth.userId), name: req.auth.name as string, companyId: req.auth.companyId });
-import { encrypt, maskSecret } from "../../lib/crypto";
+import { encrypt, decrypt, maskSecret } from "../../lib/crypto";
 import { putAt, signedUrl } from "../../lib/s3";
 import { s3Area } from "../../../shared/platform";
-import { parsePasted, parseRecipients, runCampaign, sendTest, normalisePhone, validPhone } from "../../lib/campaigns";
+import { parsePasted, parseRecipients, runCampaign, sendTest, sarvamAgents, normalisePhone, validPhone } from "../../lib/campaigns";
 import { randomUUID } from "crypto";
 import { companyBaseUrl } from "../../lib/baseurl";
 
@@ -127,6 +127,25 @@ r.post("/campaigns/webhooks", can("campaigns", "create"), h(async (req, res) => 
  * Pointing Sarvam's webhook at an intake endpoint is what closes the loop: the call happens, and what the
  * agent collected arrives here as a lead. Typing that address by hand is the step people get wrong.
  */
+/**
+ * The agents this campaign's Sarvam workspace has.
+ *
+ * It reads the organisation, workspace and key already saved on the campaign, so the key is never sent to
+ * the browser and never travels back. Anything Sarvam refuses comes through the same translator the call
+ * itself uses, so a wrong workspace or a stale key reads the same here as it does on a failed recipient.
+ */
+r.get("/campaigns/:id/sarvam/agents", can("campaigns", "read"), h(async (req, res) => {
+  const c = await mine(req);
+  const a = c.api || {};
+  const missing = [!a.orgId && "organisation id", !a.workspaceId && "workspace id", !a.keyEnc && "API key"].filter(Boolean);
+  if (missing.length) throw badRequest(`Save the ${missing.join(" and ")} first, then the agents can be listed`);
+  try {
+    res.json({ items: await sarvamAgents(a, decrypt(a.keyEnc)) });
+  } catch (e: any) {
+    throw badRequest(String(e?.message || e).slice(0, 600));
+  }
+}));
+
 r.get("/campaigns/intake-urls", can("campaigns", "read"), h(async (req, res) => {
   const items = await Connector.find({ ...tenant(req), type: "rest_api", status: { $ne: "deleted" } }).select("name key").lean<any[]>();
   const base = await companyBaseUrl(req);

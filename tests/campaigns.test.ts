@@ -426,5 +426,56 @@ ok("…which offers Sarvam's example list as a starting point", /Start from Sarv
 ok("…and can remove one", /Remove \$\{row\.name\}/.test(page));
 
 
+/* ============================================================ choosing the agent ==================== */
+
+/**
+ * **The ids are what a machine uses; the console shows a name and a version.**
+ *
+ * The outbound call needs `app_id` and `app_version`, and this platform asked for both as free text —
+ * so somebody transcribes `Conversatio-000a81e0-f073` by hand and a wrong character surfaces later as an
+ * HTTP 422 on a different screen. Sarvam lists the workspace's deployments, so the agent can be picked the
+ * way it is picked in their own console.
+ *
+ * What these assert: the documented endpoint and header, that the key stays on the server, and that the
+ * typed fields survive — the list needs saved credentials and a reachable network, and when either is
+ * missing typing the ids is the only way through.
+ */
+const agentsFn = worker.slice(worker.indexOf("export async function sarvamAgents"), worker.indexOf("function sarvamRequest"));
+ok(
+  "the agents come from the documented deployments endpoint",
+  /app-authoring\/v1\/orgs\/\$\{encodeURIComponent\(a\.orgId\)\}\/workspaces\/\$\{encodeURIComponent\(a\.workspaceId\)\}\/deployments/.test(agentsFn),
+  "a hand-built path is the same class of mistake as a hand-typed app id"
+);
+ok("…authenticated with the same header the call uses", /"X-API-Key": key/.test(agentsFn));
+ok("…and a refusal is translated, not dumped", /sarvamError\(r\.status/.test(agentsFn), "a 401 here means the same thing it means on a call and should read the same");
+ok("…reading the fields Sarvam documents", ["app_id", "app_version", "deployment_id", "phone_numbers", "d.name"].every((f) => agentsFn.includes(f)));
+
+const agentsRoute = routeBody('r.get("/campaigns/:id/sarvam/agents"');
+ok("the route exists and is bounded", agentsRoute.length > 200, `${agentsRoute.length}`);
+ok("it is readable by anyone who can read campaigns", /can\("campaigns", "read"\)/.test(agentsRoute));
+ok("it is scoped to this company's own campaign", /await mine\(req\)/.test(agentsRoute), "an id from another tenant must not list that tenant's agents");
+ok("it says what is missing rather than failing opaquely", /Save the \$\{missing\.join\(" and "\)\} first/.test(agentsRoute));
+ok(
+  "the key is read on the server and never sent to the page",
+  /decrypt\(a\.keyEnc\)/.test(agentsRoute) && !/keyEnc/.test(page) && !/\bkey\b/.test(agentsRoute.replace(/keyEnc|API key|a\.key/g, "")),
+  "the page asks this platform, and this platform asks Sarvam"
+);
+
+ok("there is a picker, and it is on the form", /function AgentPicker\(/.test(page) && /<AgentPicker c=\{c\} a=\{a\}/.test(page));
+ok("it offers the agent and the version, as the console does", /Select an agent…/.test(page) && /v\{d\.appVersion\}/.test(page));
+ok(
+  "picking one fills the very fields that are sent",
+  /set\(\{ appId: first\.appId, appVersion: first\.appVersion \}\)/.test(page),
+  "a picker that writes to its own state leaves two sources of truth and one of them is wrong"
+);
+ok(
+  "the typed app id and version are still there",
+  /<Field label="App id" required>/.test(page) && /<Field label="App version" required>/.test(page),
+  "the list needs saved credentials and a network; without the boxes there would be no way through"
+);
+ok("an unsaved campaign is told to save rather than given a failed request", /Save the campaign first, then the agents can be listed/.test(page));
+ok("a failure from Sarvam is shown in full here too", /whitespace-pre-wrap break-words text-xs leading-snug text-red-700/.test(page));
+
+
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
