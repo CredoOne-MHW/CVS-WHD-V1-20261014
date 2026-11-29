@@ -21,6 +21,7 @@ import { encrypt, decrypt, maskSecret } from "../../lib/crypto";
 import { putAt, signedUrl } from "../../lib/s3";
 import { s3Area } from "../../../shared/platform";
 import { parsePasted, parseRecipients, runCampaign, sendTest, sarvamAgents, normalisePhone, validPhone } from "../../lib/campaigns";
+import { SARVAM_LANGUAGES } from "../../../shared/sarvam";
 import { randomUUID } from "crypto";
 import { companyBaseUrl } from "../../lib/baseurl";
 
@@ -46,7 +47,7 @@ const publicCampaign = (c: any) => ({
   text: c.text,
   attachments: (c.attachments || []).map((a: any) => ({ kind: a.kind, name: a.name, key: a.key, mime: a.mime })),
   carouselTemplate: c.carouselTemplate,
-  api: c.api ? { provider: c.api.provider || "generic", orgId: c.api.orgId, workspaceId: c.api.workspaceId, appId: c.api.appId, appVersion: c.api.appVersion, appType: c.api.appType, connectionId: c.api.connectionId, agentPhoneNumber: c.api.agentPhoneNumber, initialBotMessage: c.api.initialBotMessage, initialStateName: c.api.initialStateName, agentVariables: (c.api.agentVariables || []).map((v: any) => ({ name: v.name, value: v.value })), webhookUrl: c.api.webhookUrl, url: c.api.url, method: c.api.method, keyHeader: c.api.keyHeader, context: c.api.context, language: c.api.language, keyMasked: c.api.keyEnc ? maskSecret("configured-key-hidden") : undefined, hasKey: !!c.api.keyEnc } : undefined,
+  api: c.api ? { provider: c.api.provider || "generic", orgId: c.api.orgId, workspaceId: c.api.workspaceId, appId: c.api.appId, appVersion: c.api.appVersion, appType: c.api.appType, connectionId: c.api.connectionId, agentPhoneNumber: c.api.agentPhoneNumber, initialBotMessage: c.api.initialBotMessage, initialStateName: c.api.initialStateName, initialLanguage: c.api.initialLanguage, agentVariables: (c.api.agentVariables || []).map((v: any) => ({ name: v.name, value: v.value })), webhookUrl: c.api.webhookUrl, url: c.api.url, method: c.api.method, keyHeader: c.api.keyHeader, context: c.api.context, language: c.api.language, keyMasked: c.api.keyEnc ? maskSecret("configured-key-hidden") : undefined, hasKey: !!c.api.keyEnc } : undefined,
   scheduledAt: c.scheduledAt,
   counts: c.counts,
   startedAt: c.startedAt,
@@ -175,6 +176,7 @@ function applyBody(c: any, b: any) {
       agentPhoneNumber: str("agentPhoneNumber", 20),
       initialBotMessage: str("initialBotMessage", 500),
       initialStateName: str("initialStateName", 80),
+      initialLanguage: (SARVAM_LANGUAGES as readonly string[]).includes(b.api.initialLanguage) ? b.api.initialLanguage : b.api.initialLanguage === "" ? undefined : a.initialLanguage,
       /**
        * Names are kept exactly as typed apart from trimming: Sarvam matches them literally, and
        * `Call_transcript` and `call_transcript` are two different variables in their own example.

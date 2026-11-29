@@ -831,6 +831,8 @@ const CampaignSchema = new Schema(
       agentPhoneNumber: String,
       initialBotMessage: String,
       initialStateName: String,
+      /** One of Sarvam's thirteen `initial_language_name` values; the language the agent opens in. */
+      initialLanguage: String,
       /**
        * The agent variables to send, as the app defines them.
        *
