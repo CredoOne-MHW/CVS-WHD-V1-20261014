@@ -109,6 +109,37 @@ function sarvamRequest(campaign: any, rec: any) {
 }
 
 /** One phone recipient: a single request to the company's own voice API. */
+/**
+ * Turn a refusal from Sarvam into something that can be acted on.
+ *
+ * `HTTP 401 · {"error":{"message":"(401) Unauthoriz` — the real message from the first attempt — says the
+ * call was refused and nothing about which of six configured values was wrong. Sarvam does not document
+ * what it distinguishes, so this does not pretend to know: it states what was refused, repeats Sarvam's own
+ * words in full, and lists the things that produce this status, in the order worth checking.
+ *
+ * The key's length and last four characters are included because that is what distinguishes "the key did
+ * not save", "the key has a stray character" and "the key is for another workspace" — and comparing it
+ * against the console needs no more than that. The key itself is never written anywhere.
+ */
+function sarvamError(status: number, body: string, a: any, key: string) {
+  const said = (body || "").trim().slice(0, 400);
+  const fingerprint = `the key saved here is ${key.length} characters ending ${key.slice(-4)}`;
+  if (status === 401 || status === 403)
+    return [
+      `Sarvam refused the API key (HTTP ${status}).`,
+      said && `It said: ${said}`,
+      `X-API-Key must be the **workspace** key for workspace ${a.workspaceId || "(not set)"} in organisation ${a.orgId || "(not set)"} — a key from another workspace, or an organisation-level key, is refused exactly like a wrong one.`,
+      `Check, in this order: that the key is this workspace's; that it was pasted whole, with no space or line break (${fingerprint}); and that it has not been rotated or revoked in the Sarvam console.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  if (status === 404)
+    return `Sarvam has no such organisation or workspace (HTTP 404) — check the organisation id ${a.orgId || "(not set)"} and workspace id ${a.workspaceId || "(not set)"}.${said ? ` It said: ${said}` : ""}`;
+  if (status === 422)
+    return `Sarvam rejected the request's contents (HTTP 422) — usually the app id, app version or connection id.${said ? ` It said: ${said}` : ""}`;
+  return `HTTP ${status}${said ? ` · ${said}` : ""}`;
+}
+
 async function sendPhone(campaign: any, rec: any) {
   const a = campaign.api || {};
 
@@ -126,7 +157,7 @@ async function sendPhone(campaign: any, rec: any) {
         signal: AbortSignal.timeout(20_000),
       });
       if (r.ok) return { ok: true };
-      return { ok: false, error: `HTTP ${r.status} · ${(await r.text().catch(() => "")).slice(0, 300)}` };
+      return { ok: false, error: sarvamError(r.status, await r.text().catch(() => ""), a, key) };
     } catch (e: any) {
       return { ok: false, error: e?.name === "TimeoutError" ? "Sarvam did not answer within 20 seconds" : String(e?.message || e).slice(0, 200) };
     }
@@ -192,7 +223,7 @@ export async function runCampaign(campaignId: any, budgetMs = BUDGET_MS) {
 
   while (Date.now() < until) {
     const rec = await CampaignRecipient.findOneAndUpdate(
-      { campaignId: campaign._id, status: "pending" },
+      { campaignId: campaign._id, status: "pending", isTest: { $ne: true } },
       { status: "skipped", $inc: { attempts: 1 } }, // claimed first, so two workers cannot take the same person
       { sort: { _id: 1 }, new: true }
     );
@@ -204,10 +235,12 @@ export async function runCampaign(campaignId: any, budgetMs = BUDGET_MS) {
     r.ok ? sent++ : failed++;
   }
 
-  const left = await CampaignRecipient.countDocuments({ campaignId: campaign._id, status: "pending" });
+  /* test rows are not part of the campaign: they neither hold it open nor count towards what it sent */
+  const real = { campaignId: campaign._id, isTest: { $ne: true } };
+  const left = await CampaignRecipient.countDocuments({ ...real, status: "pending" });
   const totals = {
-    sent: await CampaignRecipient.countDocuments({ campaignId: campaign._id, status: "sent" }),
-    failed: await CampaignRecipient.countDocuments({ campaignId: campaign._id, status: "failed" }),
+    sent: await CampaignRecipient.countDocuments({ ...real, status: "sent" }),
+    failed: await CampaignRecipient.countDocuments({ ...real, status: "failed" }),
   };
   campaign.set({
     "counts.sent": totals.sent,
@@ -219,6 +252,42 @@ export async function runCampaign(campaignId: any, budgetMs = BUDGET_MS) {
 }
 
 /** The cron job: every campaign of this company whose time has come. */
+/**
+ * Send to exactly one number, and to nobody else.
+ *
+ * **Why this exists.** Before v1.20.2 the Test button flipped the campaign to `sending` and called
+ * `runCampaign`, the real worker. That had three consequences, and only the first was visible:
+ *
+ *   1. The worker found no pending recipients left, so it marked the campaign **done** and the screen said
+ *      "This campaign has finished, so it can no longer be changed" — on a campaign that had never been sent.
+ *   2. On a campaign with a list loaded, the worker would have spent its whole budget dialling **real
+ *      recipients**. Pressing Test on a list of two thousand people was a live send.
+ *   3. The test number was written into the recipient list and counted with the rest.
+ *
+ * A test now goes straight to the provider with the one number, touches no other recipient, and leaves the
+ * campaign's status and counts exactly as it found them. The row it writes is marked `isTest` so the
+ * worker skips it for ever after.
+ */
+export async function sendTest(campaign: any, rec: any) {
+  if (campaign.kind === "whatsapp") {
+    const hook = campaign.webhookId ? await Webhook.findById(campaign.webhookId).lean() : null;
+    /* the same refusal the worker gives, rather than whatever dispatch() does when handed nothing */
+    if (!hook) return { ok: false, error: "The WhatsApp webhook this campaign uses no longer exists" };
+    return sendWhatsApp(
+      campaign,
+      hook,
+      rec,
+      await Company.findById(campaign.companyId).select("name code").lean<any>(),
+      (
+        await Promise.all(
+          ((campaign.attachments || []) as any[]).map(async (f) => ({ url: (await signedUrl(f.key, 60 * 60 * 6)) || "", kind: f.kind, name: f.name }))
+        )
+      ).filter((m) => m.url)
+    );
+  }
+  return sendPhone(campaign, rec);
+}
+
 export async function runDueCampaigns(company: any) {
   return inCompanyDb(String(company._id), async () => {
     const due = await Campaign.find({

@@ -106,7 +106,7 @@ ok(
 const worker = readFileSync("server/lib/campaigns.ts", "utf8");
 ok(
   "a recipient is claimed before anything is sent to them",
-  /findOneAndUpdate\(\s*\{ campaignId: campaign\._id, status: "pending" \}/.test(worker),
+  /findOneAndUpdate\(\s*\{ campaignId: campaign\._id, status: "pending",/.test(worker),
   "reading first and marking after leaves a window where a second pass sends the same message again"
 );
 ok(
@@ -151,10 +151,10 @@ ok(
   !/keyEnc: c\.api\.keyEnc/.test(routes) && /hasKey: !!c\.api\.keyEnc/.test(routes),
   "the page needs to know whether a key is set, and nothing more"
 );
-ok("the key is stored encrypted", /keyEnc: b\.api\.key === undefined \? a\.keyEnc : b\.api\.key === "" \? undefined : encrypt\(/.test(routes));
+ok("the key is stored encrypted", /keyEnc: b\.api\.key === undefined \? a\.keyEnc : .*encrypt\(String\(b\.api\.key\)\.trim\(\)\)/.test(routes));
 ok(
   "clearing the box removes the key, and leaving it alone keeps it",
-  /b\.api\.key === "" \? undefined/.test(routes),
+  /keyEnc: b\.api\.key === undefined \? a\.keyEnc/.test(routes) && /!String\(b\.api\.key\)\.trim\(\) \? undefined/.test(routes),
   "the usual bug here is that saving any other field wipes the key, because an untouched box posts empty"
 );
 
@@ -247,6 +247,96 @@ ok(
   /function assertReady\(c: any\) \{\s*if \(!c\.counts\?\.total\) throw badRequest\("Add some recipients first"\);\s*assertCanReach\(c\);/.test(routes),
   "a test brings its own number, so it must not demand recipients"
 );
+
+/* ============================================================ a test sends to one number ============ */
+
+/**
+ * **What a test must not do.**
+ *
+ * The Test button used to flip the campaign to `sending` and call `runCampaign` — the real worker. The
+ * worker then found no pending recipients, marked the campaign **done**, and the screen said "This
+ * campaign has finished, so it can no longer be changed" on a campaign that had never been sent. That was
+ * the visible half. The invisible half is that the worker claims *any* pending recipient, so on a campaign
+ * with a list loaded, pressing Test would have spent its budget dialling real people.
+ *
+ * So these are checks about what the test path does **not** touch, which is most of what matters here.
+ */
+/** Exactly this route and not a character of the next one — a fixed-size window silently reads its neighbour. */
+const routeBody = (start: string) => {
+  const from = routes.indexOf(start);
+  if (from < 0) return "";
+  const next = routes.slice(from + start.length).search(/\nr\.(get|post|put|patch|delete)\(/);
+  return next < 0 ? routes.slice(from) : routes.slice(from, from + start.length + next);
+};
+const testRoute = routeBody('r.post("/campaigns/:id/test"');
+ok("the test route was actually found and bounded", testRoute.length > 300 && testRoute.length < 2000, `${testRoute.length} characters`);
+
+ok("a test does not run the campaign worker", !/runCampaign\(/.test(testRoute), "runCampaign sends to the whole pending list and finishes the campaign");
+ok("a test sends through sendTest instead", /await sendTest\(c, rec\)/.test(testRoute));
+ok(
+  "a test never changes the campaign's status",
+  /* (?<![a-z]) because "c.set(" is a substring of "rec.set(", which the test legitimately does use */
+  !/(?<![a-z])c\.set\(/.test(testRoute) && !/status: "sending"/.test(testRoute),
+  "this is what marked the campaign done and locked the screen"
+);
+ok("a test does not save the campaign at all", !/(?<![a-z])c\.save\(\)/.test(testRoute), "nothing about the campaign changes because one number was tried");
+ok("the row a test writes is marked as a test", /isTest: true/.test(testRoute));
+ok(
+  "a test refuses to overwrite somebody already on the list",
+  /existing && !existing\.isTest/.test(testRoute),
+  "otherwise testing on a number that is also a recipient rewrites their row and they never get the campaign"
+);
+
+ok(
+  "the worker never claims a test row",
+  /\{ campaignId: campaign\._id, status: "pending", isTest: \{ \$ne: true \} \}/.test(worker),
+  "a test row left pending would be dialled again by the next scheduled pass"
+);
+ok(
+  "test rows are not counted as what the campaign sent",
+  /const real = \{ campaignId: campaign\._id, isTest: \{ \$ne: true \} \}/.test(worker),
+  "a test would otherwise show up in the campaign's sent or failed totals"
+);
+ok(
+  "…nor as recipients",
+  (routes.match(/counts\.total = await CampaignRecipient\.countDocuments\(\{ campaignId: c\._id, isTest: \{ \$ne: true \} \}\)/g) || []).length === 2,
+  "counts.total is what 'Add some recipients first' trusts, so a lone test row must not satisfy it"
+);
+ok("sendTest exists and is exported for exactly this", /export async function sendTest\(/.test(worker));
+ok(
+  "a WhatsApp test with a deleted webhook is refused, not crashed into dispatch",
+  /if \(!hook\) return \{ ok: false, error: "The WhatsApp webhook this campaign uses no longer exists" \}/.test(worker)
+);
+
+/* ============================================================ the key, and what a refusal says ====== */
+
+ok(
+  "the API key is trimmed before it is stored",
+  /encrypt\(String\(b\.api\.key\)\.trim\(\)\)/.test(routes),
+  "every other field here is trimmed; a pasted key carrying a newline reaches the provider as a wrong key"
+);
+ok(
+  "…and a key of nothing but whitespace clears it rather than storing a blank",
+  /!String\(b\.api\.key\)\.trim\(\) \? undefined/.test(routes)
+);
+
+const err = worker.slice(worker.indexOf("function sarvamError"), worker.indexOf("async function sendPhone"));
+ok("a refusal is turned into something actionable", /function sarvamError\(status: number/.test(worker));
+ok("401 and 403 are explained together", /status === 401 \|\| status === 403/.test(err));
+ok("…and the explanation says the key is scoped to one workspace", /\*\*workspace\*\* key for workspace/.test(err));
+ok("…and names the workspace and organisation actually used", /a\.workspaceId \|\| "\(not set\)"/.test(err) && /a\.orgId \|\| "\(not set\)"/.test(err));
+ok("…and gives enough of the key to compare without printing it", /key\.length/.test(err) && /key\.slice\(-4\)/.test(err));
+ok("the key itself is never put in an error", !/\$\{key\}/.test(err), "a secret in a failure message ends up in logs and on screens");
+ok("404 points at the organisation and workspace ids", /status === 404/.test(err) && /no such organisation or workspace/.test(err));
+ok("422 points at the app and connection ids", /status === 422/.test(err) && /app id, app version or connection id/.test(err));
+ok("Sarvam's own words are repeated rather than replaced", /It said: \$\{said\}/.test(err));
+
+ok(
+  "a failure is shown in full, not cut off mid-word",
+  !/p\.error\.slice\(0, 48\)/.test(page) && /whitespace-pre-wrap break-words/.test(page),
+  "the first report of this bug read `HTTP 401 · {\"error\":{\"message\":\"(401) Unauthoriz` — truncated exactly where it became useful"
+);
+ok("a test row is labelled as one in the list", /p\.isTest &&/.test(page));
 
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);
