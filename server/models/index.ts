@@ -783,6 +783,81 @@ const WebhookSchema = new Schema(
 );
 export const Webhook = tm<any>("Webhook", WebhookSchema);
 
+/* ───────────── Campaigns ───────────── */
+
+/**
+ * One campaign: what to send, who to, and when.
+ *
+ * Recipients live in their own collection rather than in an array here, because a list is uploaded from a
+ * spreadsheet and can be long, and because each one needs its own outcome. Keeping them separate means a
+ * campaign of ten thousand numbers is still one small document, and a retry touches one row.
+ *
+ * Nothing is ever sent from this record directly. The worker reads it, and every send goes out through the
+ * machinery that already exists — a WhatsApp webhook, with its own retries and its own log.
+ */
+const CampaignSchema = new Schema(
+  {
+    companyId: { type: ObjectId, ref: "Company", index: true },
+    kind: { type: String, enum: ["whatsapp", "phone"], required: true, index: true },
+    name: { type: String, required: true },
+    status: { type: String, enum: ["draft", "scheduled", "sending", "paused", "done", "cancelled"], default: "draft", index: true },
+
+    /* WhatsApp */
+    webhookId: ObjectId, // an existing company webhook — its URL, headers and template are used as they are
+    text: String,
+    /** Images, video and documents already uploaded. The URL reaches the webhook template as a parameter. */
+    attachments: [{ kind: String, key: String, name: String, mime: String }],
+    /** Carousel cards. Only sendable once Meta has approved a carousel template, so this stays empty for now. */
+    carouselTemplate: String,
+
+    /* Phone */
+    api: {
+      url: String,
+      method: { type: String, enum: ["POST", "PUT", "GET"], default: "POST" },
+      keyEnc: String, // encrypted; optional, as some providers authenticate in the URL
+      keyHeader: { type: String, default: "x-api-key" },
+      context: String, // what the voice agent should say or work from
+      language: String,
+    },
+
+    /** When it should go. Empty means it waits for Send now. */
+    scheduledAt: { type: Date, index: true },
+    counts: { total: { type: Number, default: 0 }, sent: { type: Number, default: 0 }, failed: { type: Number, default: 0 } },
+    startedAt: Date,
+    finishedAt: Date,
+    createdBy: String,
+    lastError: String,
+  },
+  { timestamps: true }
+);
+CampaignSchema.index({ companyId: 1, kind: 1, createdAt: -1 });
+CampaignSchema.index({ status: 1, scheduledAt: 1 }); // the worker's own query
+
+/**
+ * One person on one campaign, with their own outcome.
+ *
+ * `phone` is stored normalised so the same number cannot be added twice by arriving in two shapes, which
+ * is the ordinary result of pasting one list and uploading another.
+ */
+const CampaignRecipientSchema = new Schema(
+  {
+    companyId: { type: ObjectId, ref: "Company", index: true },
+    campaignId: { type: ObjectId, ref: "Campaign", required: true, index: true },
+    name: String,
+    phone: { type: String, required: true },
+    status: { type: String, enum: ["pending", "sent", "failed", "skipped"], default: "pending", index: true },
+    error: String,
+    sentAt: Date,
+    attempts: { type: Number, default: 0 },
+  },
+  { timestamps: true }
+);
+CampaignRecipientSchema.index({ campaignId: 1, phone: 1 }, { unique: true });
+CampaignRecipientSchema.index({ campaignId: 1, status: 1 });
+
+export const Campaign = tm<any>("Campaign", CampaignSchema);
+export const CampaignRecipient = tm<any>("CampaignRecipient", CampaignRecipientSchema);
+
 const EventTypeSchema = new Schema(
   {
     companyId: { type: ObjectId, ref: "Company", index: true },

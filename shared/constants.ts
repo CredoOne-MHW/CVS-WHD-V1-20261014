@@ -69,6 +69,15 @@ export const COMPANY_MODULES: ModuleDef[] = [
   },
   { key: "integrations", label: "Integration", group: "Main", path: "/app/integrations", icon: "PlugZap" },
   {
+    key: "campaigns", label: "Campaign", group: "Main", path: "/app/campaigns", icon: "Megaphone",
+    subs: [
+      { key: "whatsapp", label: "WhatsApp campaigns", actions: CRUD },
+      { key: "phone", label: "Phone campaigns", actions: CRUD },
+      // sending is its own tick: a role may draft and schedule without being able to fire one at everybody
+      { key: "send", label: "Send / schedule a campaign", actions: ["update"], strict: ["update"] },
+    ],
+  },
+  {
     key: "reports", label: "Report", group: "Main", path: "/app/reports", icon: "BarChart3",
     subs: [
       { key: "builder", label: "Report builder", actions: ["read"] },

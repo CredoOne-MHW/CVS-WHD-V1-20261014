@@ -42,6 +42,10 @@ export async function runJobForCompany(job: string, company: any): Promise<any> 
       const { scheduleInsights } = await import("./insights");
       return { queued: await scheduleInsights(new Date(), { companyId: company._id }) };
     }
+    case "campaigns": {
+      const { runDueCampaigns } = await import("./campaigns");
+      return runDueCampaigns(company);
+    }
     case "billing": {
       const { refreshBilling } = await import("./clients");
       await inCompanyDb(cid, () => refreshBilling(company._id, true));

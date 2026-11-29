@@ -1,0 +1,174 @@
+/**
+ * Campaign — the four things that would be serious if they were wrong.
+ *
+ * A campaign is the one feature in this platform that reaches thousands of people on one click. That
+ * changes which mistakes matter:
+ *
+ *   1  **Who may fire one.** If sending rode on an existing permission, every role that already had
+ *      something would quietly gain the ability to message a company's entire customer list.
+ *   2  **Who it goes to.** A spreadsheet always has rows that are not numbers. Dropping them silently
+ *      means a list that is short and nobody knows why — and the same number in two shapes becoming two
+ *      messages to one person.
+ *   3  **Whether it can send twice.** A worker that reads a recipient, sends, and then marks them has a
+ *      window in which a second pass sends again. For a message that cost money and reached a customer,
+ *      that is not a retry, it is a mistake they can see.
+ *   4  **Whether the schedule is connected to anything.** A job in the registry with no case in the
+ *      dispatcher is a schedule that runs and does nothing — the shape of bug this project keeps finding.
+ *
+ *   npx tsx tests/campaigns.test.ts
+ */
+import { readFileSync } from "fs";
+import { normalisePhone, validPhone, parseRecipients, parsePasted } from "../shared/recipients";
+import { COMPANY_MODULES } from "../shared/constants";
+import { CRON_JOBS, S3_AREAS } from "../shared/platform";
+
+let fails = 0;
+const ok = (name: string, cond: boolean, why = "") => {
+  if (!cond) fails++;
+  console.log(`${cond ? "PASS" : "FAIL"}  ${name}${cond || !why ? "" : `\n        ${why}`}`);
+};
+
+/* ------------------------------------------------------------------ 1 · who may send --------------- */
+
+const mod = COMPANY_MODULES.find((m) => m.key === "campaigns");
+ok("the Campaign module exists", !!mod, "nothing appears in the menu without it");
+ok("…with a tab each for WhatsApp and Phone", ["whatsapp", "phone"].every((k) => mod?.subs?.some((s) => s.key === k)));
+
+const send = mod?.subs?.find((s) => s.key === "send");
+ok("sending is its own sub-module", !!send, "drafting a campaign and firing it at everybody are not the same act");
+ok(
+  "…and it is strict, so no existing role gains it",
+  send?.strict?.includes("update") === true,
+  "a sub-module that is not strict is inherited from the module, which would hand this to every role that already had Campaign"
+);
+
+const routes = readFileSync("server/routes/co/campaigns.ts", "utf8");
+const guarded = ["/campaigns/:id/send", "/campaigns/:id/schedule", "/campaigns/:id/resume", "/campaigns/:id/test"];
+for (const path of guarded) {
+  const i = routes.indexOf(`r.post("${path}"`);
+  ok(`${path} exists`, i > 0);
+  if (i > 0) ok(`${path} needs the send permission`, routes.slice(i, i + 160).includes("canSend"), "this route reaches a real person's phone");
+}
+ok(
+  "the send permission is the strict one",
+  /const canSend = can\("campaigns:send", "update"\)/.test(routes),
+  "pointing it at the module key would make every Campaign role able to send"
+);
+
+/* ------------------------------------------------------------------ 2 · who it goes to ------------- */
+
+ok("a number is kept as ten digits", normalisePhone("+91 98765 43210") === "9876543210", normalisePhone("+91 98765 43210"));
+ok("…however it was written", ["09876543210", "91-9876543210", "98765 43210"].every((v) => normalisePhone(v) === "9876543210"));
+ok("a landline is refused", !validPhone("03322334455"));
+ok("a short number is refused", !validPhone("98765"));
+ok("a mobile is accepted", validPhone("9830163683"));
+
+const sheet = parseRecipients([
+  { name: "Riya Sen", phone: "9876543210" },
+  { name: "Header Row", phone: "Phone" },
+  { name: "Dev", phone: "+91 98765 43210" }, // the same person, written differently
+  { name: "No number", phone: "" },
+  { name: "Landline", phone: "03322334455" },
+  { name: "Meera", phone: "9830163683" },
+]);
+ok("two usable people come out of that sheet", sheet.ok.length === 2, sheet.ok.map((r) => r.phone).join(", "));
+ok(
+  "the same number written two ways is one person",
+  sheet.ok.filter((r) => r.phone === "9876543210").length === 1,
+  "otherwise one customer gets the message twice, which they can see"
+);
+ok(
+  "every unusable row comes back with a reason",
+  sheet.bad.length === 3 && sheet.bad.every((b) => !!b.why),
+  `${JSON.stringify(sheet.bad)} — a short count that nobody can explain is worse than an error`
+);
+ok("a header row is reported, not silently skipped", sheet.bad.some((b) => b.phone === "Phone"));
+
+const pasted = parsePasted("Riya Sen, 9876543210\n9830163683\n  \nnonsense");
+ok("a pasted line keeps the name", pasted.ok[0]?.name === "Riya Sen" && pasted.ok[0]?.phone === "9876543210");
+ok("a bare number works too", pasted.ok[1]?.phone === "9830163683");
+ok("blank lines are not rows", pasted.ok.length + pasted.bad.length === 3);
+
+ok(
+  "the upload tells the person what it could not use",
+  /rejected: parsed\.bad/.test(routes),
+  "parsing them out and not returning them leaves the person with an unexplained count"
+);
+ok(
+  "a whole upload of unusable rows is an error, not a shrug",
+  /None of the \$\{rows\.length\} rows had a usable mobile number/.test(routes),
+  "silently adding nobody looks identical to working"
+);
+
+/* ------------------------------------------------------------------ 3 · never twice ---------------- */
+
+const worker = readFileSync("server/lib/campaigns.ts", "utf8");
+ok(
+  "a recipient is claimed before anything is sent to them",
+  /findOneAndUpdate\(\s*\{ campaignId: campaign\._id, status: "pending" \}/.test(worker),
+  "reading first and marking after leaves a window where a second pass sends the same message again"
+);
+ok(
+  "…and claiming moves them out of pending in the same operation",
+  /status: "skipped", \$inc: \{ attempts: 1 \}/.test(worker),
+  "the claim has to be the write, or it is not a claim"
+);
+ok(
+  "a campaign can only send while it is meant to",
+  /if \(!\["scheduled", "sending"\]\.includes\(campaign\.status\)\)/.test(worker),
+  "a paused campaign that keeps sending is the worst possible pause button"
+);
+ok(
+  "WhatsApp goes through the webhook machinery, not a new sender",
+  /dispatch\(/.test(worker) && !/fetch\(.*graph\.facebook/.test(worker),
+  "a second way to send WhatsApp is a second place for a message to go missing, with its own retries and its own log to keep working"
+);
+
+const unique = readFileSync("server/models/index.ts", "utf8");
+ok(
+  "the same person cannot be on one campaign twice",
+  /CampaignRecipientSchema\.index\(\{ campaignId: 1, phone: 1 \}, \{ unique: true \}\)/.test(unique),
+  "the parser dedupes one upload; this is what stops two uploads doing it"
+);
+
+/* ------------------------------------------------------------------ 4 · the schedule runs ---------- */
+
+const job = CRON_JOBS.find((j) => j.key === "campaigns");
+ok("there is a job that sends scheduled campaigns", !!job);
+ok("…and it runs per company", job?.perCompany === true, "campaigns live in each company's own database");
+ok(
+  "…and the dispatcher actually handles it",
+  /case "campaigns": \{/.test(readFileSync("server/lib/cronjobs.ts", "utf8")),
+  "a job in the registry with no case is a schedule that fires and does nothing — it even reports success"
+);
+ok("attachments have somewhere to live", "campaign" in S3_AREAS);
+
+/* ------------------------------------------------------------------ nothing private leaks ---------- */
+
+ok(
+  "the API key never leaves the server",
+  !/keyEnc: c\.api\.keyEnc/.test(routes) && /hasKey: !!c\.api\.keyEnc/.test(routes),
+  "the page needs to know whether a key is set, and nothing more"
+);
+ok("the key is stored encrypted", /keyEnc: b\.api\.key === undefined \? a\.keyEnc : b\.api\.key === "" \? undefined : encrypt\(/.test(routes));
+ok(
+  "clearing the box removes the key, and leaving it alone keeps it",
+  /b\.api\.key === "" \? undefined/.test(routes),
+  "the usual bug here is that saving any other field wipes the key, because an untouched box posts empty"
+);
+
+/* ------------------------------------------------------------------ the page itself ---------------- */
+
+const page = readFileSync("src/app/app/campaigns/page.tsx", "utf8");
+ok("the page has both tabs", /key: "whatsapp", label: "WhatsApp"/.test(page) && /key: "phone", label: "Phone"/.test(page));
+ok("a webhook can be added without leaving the screen", /Add webhook/.test(page) && /campaigns\/webhooks/.test(page), "asked for directly");
+ok("recipients can be pasted and uploaded", /recipients\/upload/.test(page) && /Type or paste numbers/.test(page));
+ok("there is a way to send one test first", /Send the test/.test(page));
+ok(
+  "the page says plainly what it cannot promise about attachments",
+  /depends on that webhook/.test(page),
+  "the platform hands over a URL; whether a provider sends a picture is the provider's template, and claiming otherwise would be a lie on screen"
+);
+
+console.log(fails ? `\n${fails} FAILED` : "\nall passed");
+process.exit(fails ? 1 : 0);
