@@ -16,7 +16,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { SupportTicket, ChatThread, Lead } from "../../models";
 import { can, tenant } from "../../middleware/auth";
-import { h, parse, notFound, badRequest, forbidden, paging } from "../../lib/http";
+import { h, parse, notFound, badRequest, forbidden, paging, isId } from "../../lib/http";
 import { overview } from "../../lib/insights";
 import { SUPPORT_CATEGORIES } from "../../../shared/clients";
 import { createTicket } from "./clients";
@@ -143,6 +143,34 @@ r.post("/my-tickets", h(async (req, res) => {
   res.locals.action = "Raise support ticket";
   res.locals.item = t.ticketNo;
   res.status(201).json(t);
+}));
+
+/**
+ * A customer adding to their own ticket, without changing its status.
+ *
+ * **Why a separate route rather than letting a customer use the staff one.** `PATCH /clients-tickets/:id`
+ * requires a status and sits behind `clients:tickets:update` — a permission a customer does not and must
+ * not have. Giving a customer the ability to mark their own ticket Resolved would be a worse bug than the
+ * one this fixes. So this writes a history entry and nothing else: the status it records is the status
+ * already on the ticket, unchanged.
+ *
+ * Scoped by `myClient(req)` exactly like the two routes above, so a ticket id belonging to somebody else
+ * is a 404 rather than a comment on a stranger's ticket.
+ */
+r.post("/my-tickets/:id/comment", h(async (req, res) => {
+  const client = await myClient(req);
+  const b = parse(z.object({ note: z.string().trim().min(1, "Write something first").max(500) }), req.body);
+  if (!isId(req.params.id)) throw notFound();
+  const t = await SupportTicket.findOne({ _id: req.params.id, ...tenant(req), clientId: client._id });
+  if (!t) throw notFound();
+  if (["Resolved", "Closed"].includes(t.status))
+    throw badRequest("This ticket is closed. Raise a new one and we will pick it up from there.");
+  t.history.push({ by: client.name || "Client", from: t.status, to: t.status, note: b.note, notified: false });
+  t.markModified("history");
+  await t.save();
+  res.locals.action = "Comment on support ticket";
+  res.locals.item = `${t.ticketNo} · client`;
+  res.json({ ticket: t });
 }));
 
 export default r;
