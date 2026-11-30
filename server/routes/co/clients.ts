@@ -13,7 +13,7 @@ import mongoose from "mongoose";
 import crypto from "crypto";
 import { Lead, Company, ServiceType, ClientBoard, SupportTicket, ClientPlan, ClientPayment, ClientArchive, Otp, User } from "../../models";
 import { can, tenant, permOf } from "../../middleware/auth";
-import { h, parse, notFound, badRequest, forbidden, paging, escapeRegex, HttpError } from "../../lib/http";
+import { h, parse, notFound, badRequest, forbidden, paging, escapeRegex, HttpError, isId } from "../../lib/http";
 import { encrypt, sha256 } from "../../lib/crypto";
 import { fireEvent } from "../../lib/whatsapp";
 import { cached, invalidate } from "../../lib/cache";
@@ -23,7 +23,6 @@ import { CLIENT_FREQ_KEYS, PAYMENT_MODES, SUPPORT_CATEGORIES, TICKET_STATUS_LIST
 
 const r = Router();
 const oid = (s: any) => new mongoose.Types.ObjectId(String(s));
-const isId = (s: any) => mongoose.isValidObjectId(s);
 
 /** Any one of these permissions is enough (e.g. the service master is used from Leads and from Clients). */
 const canAny =

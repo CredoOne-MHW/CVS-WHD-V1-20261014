@@ -42,6 +42,7 @@ const ICONS: Record<string, [Glyph, Glyph]> = {
   Dashboard: ["grid-outline", "grid"],
   Chats: ["chatbubbles-outline", "chatbubbles"],
   Users: ["people-outline", "people"],
+  Leads: ["funnel-outline", "funnel"],
   Tickets: ["ticket-outline", "ticket"],
   Profile: ["person-circle-outline", "person-circle"],
 };
