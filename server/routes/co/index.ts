@@ -162,7 +162,14 @@ function leadQuery(req: any) {
 r.get("/leads/meta", can("leads", "read"), h(async (req, res) => {
   const sources = await Lead.distinct("source", { ...tenant(req), deletedAt: null });
   const campaigns = await Lead.distinct("campaign", { ...tenant(req), deletedAt: null });
-  res.json({ statuses: LEAD_STATUSES, lostReasons: LOST_REASONS, sources, campaigns: campaigns.filter(Boolean) });
+  /**
+   * `lostStatus` is additive, for the app.
+   *
+   * Knowing the list is not enough to behave correctly: one status in it demands a reason, and a client
+   * that hardcodes *which* one has copied the rule even if it no longer copies the list. Naming it here
+   * leaves the server the only place that knows, which is the whole point of this endpoint.
+   */
+  res.json({ statuses: LEAD_STATUSES, lostReasons: LOST_REASONS, lostStatus: LOST_STATUS, wonStatus: WON_STATUS, sources, campaigns: campaigns.filter(Boolean) });
 }));
 
 r.get("/leads", can("leads", "read"), h(async (req, res) => {

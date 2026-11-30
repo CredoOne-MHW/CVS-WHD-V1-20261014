@@ -23,6 +23,7 @@ import Dashboard from "./screens/Dashboard";
 import Chats from "./screens/Chats";
 import Users from "./screens/Users";
 import Tickets from "./screens/Tickets";
+import Leads from "./screens/Leads";
 import Profile from "./screens/Profile";
 import AppDrawer from "./components/AppDrawer";
 import UpdateBar from "./components/UpdateBar";
@@ -51,6 +52,7 @@ function goTo(data: any) {
     if (data?.kind === "chat" && data.threadId) navRef.navigate("Chats", { screen: "Thread", params: { threadId: String(data.threadId), title: data.title || "Conversation" } });
     else if (data?.kind === "notice") navRef.navigate("Dashboard");
     else if (data?.kind === "ticket") navRef.navigate("Tickets");
+    else if (data?.kind === "lead") navRef.navigate("Leads");
     else if (data?.kind === "app_update") navRef.navigate("Dashboard");
   } catch {
     /* a screen this user does not have — stay where we are rather than crash */
@@ -179,6 +181,7 @@ export default function App() {
           )}
           {can("chats") && <Drawer.Screen name="Chats">{() => <Chats me={me} />}</Drawer.Screen>}
           {can("users") && <Drawer.Screen name="Users">{() => <Users me={me} />}</Drawer.Screen>}
+          {can("leads") && <Drawer.Screen name="Leads">{() => <Leads me={me} />}</Drawer.Screen>}
           {can("tickets") && <Drawer.Screen name="Tickets">{(p: any) => <Tickets me={me} {...p} />}</Drawer.Screen>}
           <Drawer.Screen name="Profile">{() => <Profile me={me} onSignOut={signOut} />}</Drawer.Screen>
         </Drawer.Navigator>

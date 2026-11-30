@@ -1,4 +1,5 @@
 import type { Request, Response, NextFunction, RequestHandler } from "express";
+import mongoose from "mongoose";
 import { ZodError, type ZodSchema } from "zod";
 
 export class HttpError extends Error {
@@ -96,3 +97,12 @@ export function dateRange(q: any, field = "createdAt") {
 }
 
 export const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Is this a Mongo id at all?
+ *
+ * It lived as a local `const` in `clients.ts`, and `home.ts` needed the same check. A second copy is how
+ * two definitions of one rule start drifting, and route files sharing helpers by importing each other is
+ * what caused the import cycle in v1.20.1 — so it goes here, below both, with the other HTTP helpers.
+ */
+export const isId = (s: any) => mongoose.isValidObjectId(s);
