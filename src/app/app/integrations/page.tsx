@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, Copy as CopyIcon, Plus, Power, KeyRound, Trash2, BookOpen, Play, ExternalLink, EyeOff, FlaskConical, TriangleAlert, RotateCw } from "lucide-react";
-import { GuideSteps, McpForm, blankMcp, IndiaMartForm, TradeIndiaForm, GoogleAdsForm, ShopifyForm, WooForm, ProspectForm, blankTradeIndia, blankGoogleAds, blankShopify, blankWoo, blankProspect } from "@/components/ConnectorGuide";
+import { GuideSteps, McpForm, blankMcp, IndiaMartForm, TradeIndiaForm, GoogleAdsForm, ShopifyForm, WooForm, ProspectForm, blankTradeIndia, blankGoogleAds, blankShopify, blankWoo, blankProspect, ApolloForm, blankApollo } from "@/components/ConnectorGuide";
 import { GUIDES } from "@/lib/guides";
 import { icon } from "@/components/icons";
 import { api, fmtDate } from "@/lib/api";
@@ -94,16 +94,16 @@ const HELP: Record<string, string> = {
   partner: "Give each partner their own connector. Every lead is credited via the referral field and attribution history.",
 };
 
-const PULL_ONLY = ["mcp", "tradeindia", "web_prospect"]; // nothing to paste anywhere — we fetch
-const HAS_PULL = ["mcp", "tradeindia", "indiamart", "woocommerce", "web_prospect"];
-const HAS_SETTINGS = ["mcp", "tradeindia", "indiamart", "google_ads", "shopify", "woocommerce", "web_prospect"];
+const PULL_ONLY = ["mcp", "tradeindia", "web_prospect", "apollo"]; // nothing to paste anywhere — we fetch
+const HAS_PULL = ["mcp", "tradeindia", "indiamart", "woocommerce", "web_prospect", "apollo"];
+const HAS_SETTINGS = ["mcp", "tradeindia", "indiamart", "google_ads", "shopify", "woocommerce", "web_prospect", "apollo"];
 /** Connectors whose leads arrive from a page this platform hosts, so the company can design that page. */
 const HAS_FORM = ["qr_campaign", "website_form"];
 /** Connectors that post arbitrary JSON, so the company decides what else is worth keeping on the lead. */
 const HAS_FIELDS = ["rest_api"];
 const PUSH_PLATFORMS = ["indiamart", "justdial", "sulekha", "shopify"]; // one self-authenticating Lead URL
 const blankCfg = (t: string) =>
-  t === "mcp" ? { ...blankMcp } : t === "tradeindia" ? { ...blankTradeIndia } : t === "google_ads" ? { ...blankGoogleAds } : t === "shopify" ? { ...blankShopify } : t === "woocommerce" ? { ...blankWoo } : t === "web_prospect" ? { ...blankProspect, sources: { ...blankProspect.sources } } : undefined;
+  t === "mcp" ? { ...blankMcp } : t === "tradeindia" ? { ...blankTradeIndia } : t === "google_ads" ? { ...blankGoogleAds } : t === "shopify" ? { ...blankShopify } : t === "woocommerce" ? { ...blankWoo } : t === "web_prospect" ? { ...blankProspect, sources: { ...blankProspect.sources } } : t === "apollo" ? { ...blankApollo, criteria: { ...blankApollo.criteria } } : undefined;
 /** Pull connectors whose fetch is optional (works by push without keys). */
 const pullReady = (c: any) => (c.type === "indiamart" ? !!c.platformKeyMasked : c.type === "woocommerce" ? !!(c.platformKeyMasked && c.config?.consumerKey && c.config?.siteUrl) : true);
 
@@ -298,6 +298,11 @@ export default function Integrations() {
             {create.type === "mcp" && (
               <div className="sm:col-span-2">
                 <McpForm cfg={create.config} set={(v) => setCreate((c: any) => ({ ...c, config: v }))} secret={create.secret} setSecret={(v) => setCreate((c: any) => ({ ...c, secret: v }))} />
+              </div>
+            )}
+            {create.type === "apollo" && (
+              <div className="sm:col-span-2">
+                <ApolloForm cfg={create.config} set={(v) => setCreate((c: any) => ({ ...c, config: v }))} secret={create.secret} setSecret={(v) => setCreate((c: any) => ({ ...c, secret: v }))} />
               </div>
             )}
             <Field label="Name" required className="sm:col-span-2">
@@ -530,6 +535,7 @@ function ConnectorDrawer({ c, onClose, onChanged, onReconnect }: { c: any; onClo
       {tab === "settings" && cfg && (
         <div className="space-y-4">
           {c.type === "mcp" && <McpForm cfg={cfg} set={setCfg} secret={newSecret} setSecret={setNewSecret} connectorId={c._id} editing />}
+          {c.type === "apollo" && <ApolloForm cfg={cfg} set={setCfg} secret={newSecret} setSecret={setNewSecret} editing masked={c.secretMasked} />}
           {c.type === "indiamart" && <IndiaMartForm platformKey={platformKey} setPlatformKey={setPlatformKey} editing masked={c.platformKeyMasked} />}
           {c.type === "tradeindia" && <TradeIndiaForm cfg={cfg} set={setCfg} platformKey={platformKey} setPlatformKey={setPlatformKey} editing masked={c.platformKeyMasked} />}
           {c.type === "google_ads" && <GoogleAdsForm cfg={cfg} set={setCfg} />}

@@ -7,12 +7,13 @@ import { HttpError } from "./http";
 import { assertPublicUrl } from "./net";
 import { runSso } from "./oauth";
 import { SSO_TYPES, isSsoType } from "../../shared/sso";
+import { apolloSearch, apolloEnrich, personToLead, istDay, spentToday, APOLLO_MAX_PER_PAGE } from "./apollo";
 
 /** Connectors whose leads we fetch (as opposed to platforms that push to us). */
-export const PULL_TYPES = ["indiamart", "tradeindia", "woocommerce", "mcp", ...SSO_TYPES] as const;
+export const PULL_TYPES = ["indiamart", "tradeindia", "woocommerce", "mcp", "apollo", ...SSO_TYPES] as const;
 // every 15 minutes — sign-in connectors too: their webhook is real-time, this is the safety net (and the only path for Google Sheets)
 const FREQUENT = ["indiamart", "tradeindia", "woocommerce", ...SSO_TYPES];
-const DAILY = ["mcp"]; // 02:00 IST
+const DAILY = ["mcp", "apollo"]; // 02:00 IST — Apollo is daily because every run of it spends credits
 
 type Tally = { found: number; created: number; duplicates: number; failed: number };
 async function ingest(c: any, payload: any, idem: string, t: Tally) {
@@ -159,11 +160,79 @@ async function runMcp(c: any) {
   return { ok: true, ...t };
 }
 
+/* ───────────────────────── Apollo.io — search, then enrich ─────────────────────────
+ * Search is free and returns no email; enrichment returns the email and costs a credit. So the loop is
+ * search one page → enrich the people who have an email → stop the moment the day's cap is reached.
+ *
+ * The cap is checked **before** each enrichment, not after the page, because a page is a hundred people
+ * and a cap that is noticed at the end of one has already overspent by up to ninety-nine credits.
+ *
+ * `pullCursor` is not a time here, as it is for IndiaMART: Apollo's search is a standing query rather
+ * than a window, so what is remembered is the page reached. A run that stops on the cap resumes on the
+ * same page next time instead of paying again for the people it already took.
+ */
+async function runApollo(c: any) {
+  const o = c.config || {};
+  const key = decrypt(c.secretEnc);
+  if (!key) throw new HttpError(400, "Add your Apollo API key first");
+  const cap = Math.max(0, Number(o.dailyCap ?? 50));
+  const already = spentToday(o.spend);
+  const left = cap - already;
+  if (left <= 0) return { ok: true, found: 0, created: 0, duplicates: 0, failed: 0, note: `Daily cap of ${cap} already used today` };
+
+  const page = Math.max(1, Number(o.page || 1));
+  const { total, people } = await apolloSearch(key, o.criteria || {}, page, APOLLO_MAX_PER_PAGE);
+
+  const t: Tally = { found: 0, created: 0, duplicates: 0, failed: 0 };
+  let enriched = 0;
+  let skippedNoEmail = 0;
+  for (const p of people) {
+    if (enriched >= left) break;
+    /* Apollo already told us there is no address; enriching would cost nothing but a rate-limit slot */
+    if (p?.has_email === false) {
+      skippedNoEmail++;
+      continue;
+    }
+    enriched++;
+    try {
+      const { person, organization } = await apolloEnrich(key, { id: p?.id }, !!o.revealPersonalEmails);
+      const lead = person ? personToLead(person, organization, o.defaultSource || "apollo") : null;
+      if (!lead?.email) {
+        t.found++;
+        t.failed++;
+        continue;
+      }
+      await ingest(c, lead, `apollo:${p?.id || lead.email}`, t);
+    } catch (e: any) {
+      t.found++;
+      t.failed++;
+      /* a rate limit or a refused key will not fix itself inside this run — stop and keep the credits */
+      if (e instanceof HttpError && (e.status === 429 || e.status === 400)) {
+        await saveApolloSpend(c, enriched, page, people.length);
+        throw e;
+      }
+    }
+  }
+
+  /* a full page means there is more to come; a short one means the standing query is exhausted */
+  const nextPage = people.length >= APOLLO_MAX_PER_PAGE ? page + 1 : 1;
+  await saveApolloSpend(c, enriched, nextPage, people.length);
+  return { ok: true, ...t, matched: total, enriched, creditsSpent: enriched, skippedNoEmail, page, nextPage, capLeft: Math.max(0, left - enriched) };
+}
+
+/** The credits spent today and where to resume, written even when the run ends on an error. */
+async function saveApolloSpend(c: any, enriched: number, nextPage: number, pageSize: number) {
+  const o = c.config || {};
+  const day = istDay();
+  const before = o.spend && o.spend.day === day ? Number(o.spend.enriched || 0) : 0;
+  await Connector.updateOne({ _id: c._id }, { $set: { "config.spend": { day, enriched: before + enriched }, "config.page": pageSize ? nextPage : 1 } });
+}
+
 /** Runs one pull connector now (also used by "Run now"). Must be called inside the company's database context. */
 export async function runPull(c: any) {
   let result: any;
   try {
-    result = isSsoType(c.type) ? await runSso(c) : c.type === "indiamart" ? await runIndiaMart(c) : c.type === "tradeindia" ? await runTradeIndia(c) : c.type === "woocommerce" ? await runWooCommerce(c) : c.type === "mcp" ? await runMcp(c) : { ok: false, error: "Not a pull connector" };
+    result = isSsoType(c.type) ? await runSso(c) : c.type === "indiamart" ? await runIndiaMart(c) : c.type === "tradeindia" ? await runTradeIndia(c) : c.type === "woocommerce" ? await runWooCommerce(c) : c.type === "mcp" ? await runMcp(c) : c.type === "apollo" ? await runApollo(c) : { ok: false, error: "Not a pull connector" };
   } catch (e: any) {
     result = { ok: false, error: e.message };
   }

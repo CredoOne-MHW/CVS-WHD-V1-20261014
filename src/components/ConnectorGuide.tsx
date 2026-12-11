@@ -466,3 +466,112 @@ export function McpForm({ cfg, set, secret, setSecret, connectorId, editing }: {
     </div>
   );
 }
+
+export const blankApollo = {
+  criteria: { titles: [] as string[], seniorities: [] as string[], personLocations: [] as string[], industries: [] as string[], employeeRanges: [] as string[], keywords: "" },
+  dailyCap: 50,
+  revealPersonalEmails: false,
+  defaultSource: "apollo",
+};
+
+const APOLLO_SENIORITY = ["owner", "founder", "c_suite", "partner", "vp", "head", "director", "manager", "senior", "entry", "intern"];
+const APOLLO_SIZES = ["1,10", "11,20", "21,50", "51,100", "101,200", "201,500", "501,1000", "1001,2000", "2001,5000", "5001,10000", "10001"];
+const sizeLabel = (r: string) => (r.endsWith("1") && !r.includes(",") ? "10,001+" : r.split(",").join("–"));
+
+/** A comma- or newline-separated list, kept as an array. Apollo matches these literally. */
+function ListField({ label, hint, value, onChange, placeholder }: { label: string; hint?: string; value: string[]; onChange: (v: string[]) => void; placeholder?: string }) {
+  return (
+    <Field label={label} hint={hint}>
+      <input
+        className="input"
+        value={(value || []).join(", ")}
+        placeholder={placeholder}
+        onChange={(e) =>
+          onChange(
+            e.target.value
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          )
+        }
+      />
+    </Field>
+  );
+}
+
+/**
+ * Apollo.io — the search that becomes leads, and the ceiling on what it may spend.
+ *
+ * **The cap is the most important control on this form, so it is not hidden in an "advanced" section.**
+ * Apollo's search costs nothing and returns no email; the enrichment that gets the email costs a credit
+ * a person. Without a ceiling, one broad search is a four-figure bill, so the connector will not run
+ * without one and the form says what the number means in the company's own terms.
+ */
+export function ApolloForm({ cfg, set, secret, setSecret, editing, masked }: { cfg: any; set: (v: any) => void; secret: string; setSecret: (v: string) => void; editing?: boolean; masked?: string }) {
+  const c = cfg.criteria || {};
+  const setC = (v: any) => set({ ...cfg, criteria: { ...c, ...v } });
+  const toggleIn = (list: string[], v: string) => (list || []).includes(v) ? (list || []).filter((x) => x !== v) : [...(list || []), v];
+
+  return (
+    <div className="space-y-4">
+      <Field
+        label="Apollo API key"
+        required={!editing}
+        hint={editing && masked ? `Saved: ${masked} — paste a new key to replace it` : "Apollo → Settings → Integrations → API. Stored encrypted; it is never shown again."}
+      >
+        <input className="input mono" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} />
+      </Field>
+
+      <div className="rounded-xl border border-amber-300/60 bg-amber-50 p-3 text-xs leading-snug text-amber-900">
+        <b>Apollo charges your account, not ours.</b> Searching is free and returns no email address. Getting the email is a separate
+        request that costs roughly one Apollo credit a person — so the daily limit below is what stands between a broad search and a
+        large bill. Mobile numbers are not fetched: Apollo charges about eight further credits each and returns them separately.
+      </div>
+
+      <p className="label">Who to look for</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <ListField label="Job titles" value={c.titles} onChange={(v) => setC({ titles: v })} placeholder="founder, operations head, facility manager" hint="Comma separated. Apollo also matches close variants." />
+        <ListField label="Where they are" value={c.personLocations} onChange={(v) => setC({ personLocations: v })} placeholder="Kolkata, West Bengal, India" />
+        <ListField label="Industries" value={c.industries} onChange={(v) => setC({ industries: v })} placeholder="information technology, hospital & health care" />
+        <Field label="Keywords" hint="Free text matched across the person and their company">
+          <input className="input" value={c.keywords || ""} onChange={(e) => setC({ keywords: e.target.value })} placeholder="co-working, managed office" />
+        </Field>
+      </div>
+
+      <Field label="Seniority">
+        <div className="flex flex-wrap gap-1.5">
+          {APOLLO_SENIORITY.map((s) => (
+            <button key={s} type="button" onClick={() => setC({ seniorities: toggleIn(c.seniorities, s) })}
+              className={`rounded-full border px-3 py-1 text-xs font-bold capitalize ${(c.seniorities || []).includes(s) ? "border-hive-600 bg-hive-600 text-white" : "border-ink-400/30 bg-white text-ink-700"}`}>
+              {s.replace("_", " ")}
+            </button>
+          ))}
+        </div>
+      </Field>
+
+      <Field label="Company size">
+        <div className="flex flex-wrap gap-1.5">
+          {APOLLO_SIZES.map((s) => (
+            <button key={s} type="button" onClick={() => setC({ employeeRanges: toggleIn(c.employeeRanges, s) })}
+              className={`rounded-full border px-3 py-1 text-xs font-bold ${(c.employeeRanges || []).includes(s) ? "border-hive-600 bg-hive-600 text-white" : "border-ink-400/30 bg-white text-ink-700"}`}>
+              {sizeLabel(s)}
+            </button>
+          ))}
+        </div>
+      </Field>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Most people a day" required hint="Counts every Apollo lookup, scheduled or by hand. Reached, it waits for tomorrow.">
+          <input className="input mono w-32" type="number" min={1} max={2000} value={cfg.dailyCap ?? 50}
+            onChange={(e) => set({ ...cfg, dailyCap: Math.max(1, Math.min(2000, Number(e.target.value) || 1)) })} />
+        </Field>
+        <Field label="Personal email addresses" hint="Costs extra, and Apollo will not return them for people in the EU/UK whatever this says.">
+          <label className="flex items-center gap-2 text-sm font-semibold text-ink-700">
+            <input type="checkbox" checked={!!cfg.revealPersonalEmails} onChange={(e) => set({ ...cfg, revealPersonalEmails: e.target.checked })} />
+            Also ask for personal addresses
+          </label>
+        </Field>
+      </div>
+    </div>
+  );
+}

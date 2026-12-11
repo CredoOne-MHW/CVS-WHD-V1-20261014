@@ -25,6 +25,7 @@ import { overview, recommendations, sendInsights } from "../../lib/insights";
 import { splitKeywords } from "../../../shared/text";
 import { assertPublicUrl } from "../../lib/net";
 import { baseUrl, companyBaseUrl } from "../../lib/baseurl";
+import { apolloEnrich, personToLead, istDay, spentToday } from "../../lib/apollo";
 import { mcpSession } from "../../lib/mcp";
 import { runPull, PULL_TYPES, wooBase } from "../../lib/pull";
 import { suppress, fromProspecting } from "../../lib/suppress";
@@ -270,6 +271,67 @@ r.post("/leads/bulk-status", can("leads:bulk", "update"), h(async (req, res) => 
   const moved = b.status === WON_STATUS ? await promoteClients(req.auth!.companyId, b.ids.filter((x) => mongoose.isValidObjectId(x))) : [];
   res.locals.item = `${r2.modifiedCount} leads`;
   res.json({ updated: r2.modifiedCount, movedToClients: moved.length });
+}));
+
+/**
+ * Fill in what Apollo knows about one lead.
+ *
+ * **This spends one of the company's Apollo credits per press**, so it is a button somebody chooses to
+ * press rather than anything automatic, and it counts against the same daily cap as the scheduled pull.
+ * A company that has set a cap of fifty a day means fifty, however the credits are spent.
+ *
+ * What it writes is deliberately narrow: blanks are filled and custom fields are added, and **a value
+ * already on the lead is never overwritten.** Somebody typed that, or a customer said it on a call;
+ * a database's guess does not get to replace it.
+ */
+r.post("/leads/:id/enrich", can("leads", "update"), h(async (req, res) => {
+  const lead = await Lead.findOne({ _id: req.params.id, ...tenant(req), deletedAt: null });
+  if (!lead) throw notFound();
+
+  const c = await Connector.findOne({ ...tenant(req), type: "apollo", active: true });
+  if (!c) throw badRequest("Connect Apollo.io first — Integration › Apollo.io");
+  const key = decrypt(c.secretEnc);
+  if (!key) throw badRequest("Add your Apollo API key in Integration › Apollo.io");
+
+  const o = c.config || {};
+  const cap = Math.max(0, Number(o.dailyCap ?? 50));
+  if (spentToday(o.spend) >= cap)
+    throw badRequest(`Today's Apollo limit of ${cap} is used up. Raise it in Integration › Apollo.io, or try tomorrow.`);
+
+  const domain = String(lead.email || "").split("@")[1];
+  const ident = { email: lead.email || undefined, name: lead.name || undefined, domain: lead.companyName && !lead.email ? undefined : domain };
+  if (!ident.email && !(ident.name && lead.companyName)) throw badRequest("Apollo needs an email, or a name and a company, to find somebody");
+
+  /* counted before the call, so a crash cannot leave a credit spent and unrecorded */
+  const day = istDay();
+  const before = o.spend && o.spend.day === day ? Number(o.spend.enriched || 0) : 0;
+  await Connector.updateOne({ _id: c._id }, { $set: { "config.spend": { day, enriched: before + 1 } } });
+
+  const { person, organization } = await apolloEnrich(key, { ...ident, name: ident.email ? undefined : ident.name }, !!o.revealPersonalEmails);
+  if (!person) {
+    res.locals.action = "Enrich lead";
+    res.locals.item = `${lead.name || lead.phone} · no match`;
+    return res.json({ ok: false, matched: false, message: "Apollo has nobody matching this lead." });
+  }
+
+  const found = personToLead(person, organization, lead.source || "apollo");
+  const filled: string[] = [];
+  for (const f of ["email", "companyName", "address"] as const) {
+    if (!String((lead as any)[f] || "").trim() && found[f]) {
+      (lead as any)[f] = found[f];
+      filled.push(f);
+    }
+  }
+  const extras = Object.fromEntries(Object.entries(found.customFields).filter(([, v]) => v !== undefined));
+  if (Object.keys(extras).length) {
+    lead.customFields = { ...(lead.customFields || {}), ...extras };
+    lead.markModified("customFields");
+  }
+  await lead.save();
+
+  res.locals.action = "Enrich lead";
+  res.locals.item = `${lead.name || lead.phone} · ${person.email_status || "matched"}`;
+  res.json({ ok: true, matched: true, confidence: person.match_confidence, filled, fields: Object.keys(extras), creditsSpent: 1, capLeft: Math.max(0, cap - (before + 1)) });
 }));
 
 r.post("/leads/:id/reminder", can("leads", "update"), h(async (req, res) => {
@@ -565,6 +627,42 @@ const prospectCfg = z
   .refine((c) => c.sources.web || c.sources.feeds || c.sources.bluesky, { message: "Switch on at least one source", path: ["sources"] })
   .refine((c) => !c.sources.feeds || c.feedUrls.length > 0, { message: "Add at least one feed or page URL", path: ["feedUrls"] })
   .refine((c) => !c.sources.bluesky || !!c.blueskyHandle, { message: "Enter your Bluesky handle", path: ["blueskyHandle"] });
+/**
+ * Apollo.io.
+ *
+ * **The cap has a maximum and no way to switch it off**, because this is the only setting on the form
+ * that stands between a broad search and somebody's Apollo bill. A blank search is refused for the same
+ * reason: "everybody at any company anywhere" is not a prospecting list, it is an invoice.
+ */
+const apolloCfg = z
+  .object({
+    criteria: z
+      .object({
+        titles: z.array(z.string().trim().min(1).max(80)).max(40).default([]),
+        seniorities: z.array(z.string().trim().max(40)).max(15).default([]),
+        personLocations: z.array(z.string().trim().min(2).max(80)).max(30).default([]),
+        organizationLocations: z.array(z.string().trim().min(2).max(80)).max(30).default([]),
+        industries: z.array(z.string().trim().min(2).max(80)).max(30).default([]),
+        employeeRanges: z.array(z.string().trim().max(20)).max(15).default([]),
+        domains: z.array(z.string().trim().max(120)).max(50).default([]),
+        keywords: z.string().trim().max(200).optional().or(z.literal("")),
+        emailStatus: z.array(z.string().trim().max(20)).max(5).default([]),
+      })
+      .default({}),
+    dailyCap: z.number().int().min(1, "Set a daily limit of at least 1").max(2000, "2000 a day is the most this will allow").default(50),
+    revealPersonalEmails: z.boolean().default(false),
+    defaultSource: z.string().max(60).optional(),
+    /* written by the runner, never by the browser */
+    spend: z.any().optional(),
+    page: z.any().optional(),
+  })
+  .refine(
+    (c) =>
+      !!(c.criteria.keywords || []).length ||
+      [c.criteria.titles, c.criteria.seniorities, c.criteria.personLocations, c.criteria.industries, c.criteria.employeeRanges, c.criteria.domains].some((a) => a.length),
+    { message: "Add at least one filter — an unfiltered Apollo search would spend credits on everybody", path: ["criteria"] }
+  );
+
 const mcpCfg = z.object({
   serverUrl: z.string().url().max(500),
   toolName: z.string().min(1).max(120),
@@ -615,6 +713,13 @@ async function connectorConfig(type: string, cfg: any) {
     await assertPublicUrl(c.serverUrl);
     return c;
   }
+  if (type === "apollo") {
+    const c: any = parse(apolloCfg, cfg || {});
+    /* the running total and the page cursor belong to the runner; a browser does not get to reset either */
+    delete c.spend;
+    delete c.page;
+    return c;
+  }
   return undefined;
 }
 const PULL: string[] = [...PULL_TYPES];
@@ -649,7 +754,19 @@ r.put("/integrations/:id", can("integrations", "update"), h(async (req, res) => 
     set.configSecretEnc = encrypt(b.platformKey);
     set.lastRun = null; // new credentials → fresh status
   }
-  if (b.config !== undefined) set.config = await connectorConfig(cur.type, b.config);
+  if (b.config !== undefined) {
+    set.config = await connectorConfig(cur.type, b.config);
+    /**
+     * Saving the form replaces `config` wholesale, which would take the runner's own bookkeeping with it.
+     * For Apollo that is not a cosmetic loss: `spend` is today's credit count, so raising the cap at noon
+     * would zero the morning's spend and the cap would stop being a cap. Those two keys belong to the
+     * runner and are carried across every edit.
+     */
+    if (set.config && cur.type === "apollo") {
+      if (cur.config?.spend !== undefined) set.config.spend = cur.config.spend;
+      if (cur.config?.page !== undefined) set.config.page = cur.config.page;
+    }
+  }
   if (cur.type === "web_prospect" && set.config) await assertModelAllocated(req, set.config.aiAgentId);
   const doc = await Connector.findOneAndUpdate({ _id: req.params.id, ...tenant(req) }, { $set: set }, { new: true }).lean<any>();
   if (!doc) throw notFound();

@@ -213,6 +213,7 @@ export const CONNECTOR_TYPES: ConnectorDef[] = [
   { type: "woocommerce", label: "WooCommerce", description: "Orders and new customers from your WordPress shop — signed webhooks + 15-minute safety-net fetch.", icon: "ShoppingCart", inbound: "push_pull" },
   { type: "web_prospect", label: "Public Web Prospecting", description: "Daily 2 AM: people who publicly asked for what you offer — web & blogs, feeds, Bluesky — structured by AI. Test Now included.", icon: "Radar", inbound: "pull" },
   { type: "mcp", label: "MCP Server (Zapier, Make, HubSpot…)", description: "Pull leads daily from any MCP server tool — CRMs, sheets, forms.", icon: "Cable", inbound: "pull" },
+  { type: "apollo", label: "Apollo.io", description: "Your Apollo search, pulled in daily as leads with work emails and firmographics — and one-click enrichment on any lead. Capped so credits can't run away.", icon: "Telescope", inbound: "pull" },
 ];
 
 /** Built-in WhatsApp webhook events — derived from the single registry in shared/events.ts. Companies can add their own types. */
