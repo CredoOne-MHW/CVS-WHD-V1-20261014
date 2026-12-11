@@ -1,7 +1,7 @@
 "use client";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Plus, Upload, Download, Search, BellRing, Pencil, Trash2, FileSpreadsheet, ShieldCheck } from "lucide-react";
+import { Plus, Upload, Download, Search, BellRing, Pencil, Trash2, FileSpreadsheet, ShieldCheck, Telescope } from "lucide-react";
 import { followJob, pct, type JobView } from "@/lib/jobs";
 import { api, qs, fmtDate } from "@/lib/api";
 import { PageHeader, Btn, Modal, Field, Badge, Empty, Pager, Spinner, useToast } from "@/components/ui";
@@ -41,6 +41,34 @@ function LeadsInner() {
   const [imp, setImp] = useState(false);
   const [busy, setBusy] = useState(false);
   const perm = usePerm("leads");
+  /**
+   * Apollo, only if this company has connected it.
+   *
+   * Asked once when the screen opens rather than per row: the answer is the same for every lead on it,
+   * and a request a row would be a hundred requests to draw one button.
+   */
+  const [hasApollo, setHasApollo] = useState(false);
+  const [enriching, setEnriching] = useState("");
+  useEffect(() => {
+    api("/co/integrations")
+      .then((r: any) => setHasApollo((r.items || []).some((c: any) => c.type === "apollo" && c.active)))
+      .catch(() => setHasApollo(false));
+  }, []);
+
+  /** One lead, filled in from Apollo. Says what it changed, because a silent button is a button nobody trusts. */
+  const enrich = async (l: any) => {
+    setEnriching(String(l._id));
+    try {
+      const r = await api(`/co/leads/${l._id}/enrich`, { method: "POST", body: {} });
+      if (!r.matched) toast("err", r.message || "Apollo has nobody matching this lead.");
+      else toast("ok", r.filled?.length ? `Filled ${r.filled.join(", ")} · ${r.fields.length} details added` : `${r.fields.length} details added`);
+      await load();
+    } catch (e: any) {
+      toast("err", e?.message || "Apollo could not be reached");
+    } finally {
+      setEnriching("");
+    }
+  };
   const importPerm = usePerm("leads:import"), exportPerm = usePerm("leads:export");
   const toast = useToast();
   /** "Converted / Service Initiated" moves a lead to the Client module — say so, with a shortcut. */
@@ -187,6 +215,18 @@ function LeadsInner() {
                       {perm.update && (
                         <button className="btn-ghost" title="Reminder" aria-label="Reminder" onClick={() => setRem({ lead: l, message: `Hi {{name}}, `, webhookId: "", next: "" })}>
                           <BellRing className="h-4 w-4" />
+                        </button>
+                      )}
+                      {/* Apollo: shown only when the company has it connected, because it spends their credits */}
+                      {perm.update && hasApollo && (
+                        <button
+                          className="btn-ghost"
+                          title="Fill in from Apollo.io (uses 1 Apollo credit)"
+                          aria-label="Enrich from Apollo"
+                          disabled={enriching === String(l._id)}
+                          onClick={() => enrich(l)}
+                        >
+                          <Telescope className="h-4 w-4" />
                         </button>
                       )}
                       {perm.update && (
